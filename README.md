@@ -57,7 +57,15 @@ Mac mini 没有管理员权限安装 BasicTeX 时，可以使用用户级 Homebr
 tailscale serve --bg --set-path /arxiv-translator 8000
 ```
 
-然后把生成的 HTTPS 地址和路径写入个人主页仓库的 `arxiv-translator/config.js`。访问页面的设备需要加入同一个 tailnet。当前 GitHub Pages 前端只保存代码，任务目录、PDF、源码归档和日志都保存在 Mac mini 的 `ARXIV_OUTPUT_DIR` 中。
+然后在页面的「后端连接设置」中填写生成的 HTTPS 地址和路径。Tailscale Serve 只对 tailnet 开放，访问页面的设备需要加入同一个 tailnet。
+
+设备无法加入 tailnet，或本地代理接管了 `*.ts.net` 的 DNS 和路由时，可以改用 Tailscale Funnel 只把后端路径公开到公网。公开前先设置访问令牌：
+
+```bash
+tailscale funnel --bg --https=8443 --set-path=/arxiv-translator http://127.0.0.1:8000
+```
+
+设置 `ARXIV_ACCESS_TOKEN` 后，所有 `/api/*` 请求都需要通过 `X-Access-Token` 请求头或 `?token=` 参数携带令牌，页面和 `/healthz` 保持开放。令牌在「后端连接设置」中填写，只保存到当前浏览器；令牌文件放在仓库外，不提交到 Git。当前 GitHub Pages 前端只保存代码，任务目录、PDF、源码归档和日志都保存在 Mac mini 的 `ARXIV_OUTPUT_DIR` 中。
 
 任务状态会分别记录 `input_tokens`、`cached_input_tokens`、`output_tokens`、`reasoning_output_tokens` 和 `total_tokens`。`input_tokens` 是本次累计的全部输入，`cached_input_tokens` 是其中的缓存子集，未缓存输入按 `max(input_tokens - cached_input_tokens, 0)` 计算。`output_tokens` 已包含推理输出，`reasoning_output_tokens` 只作为输出明细展示，不能再次加到总量或成本中。`total_tokens` 按 `input_tokens + output_tokens` 计算，因此不会把缓存输入或推理输出重复计算。OpenAI 的推理模型文档说明推理 tokens 计入 output tokens 并按输出费率计费。
 
@@ -95,6 +103,7 @@ tailscale serve --bg --set-path /arxiv-translator 8000
 | `CODEX_MAX_PARALLEL_CHUNKS` | `3` | 同一 TeX 文件同时翻译的块数 |
 | `CODEX_REASONING_EFFORT` | `medium` | Codex CLI 的 reasoning effort |
 | `ARXIV_MAX_COMPILE_REPAIRS` | `3` | 编译失败或编译检查发现问题后自动调用 Codex 修复的最大次数 |
+| `ARXIV_ACCESS_TOKEN` | 空 | 设置后 `/api/*` 需要携带该令牌；为空时不校验 |
 | `ARXIV_REPAIR_SKILL_DIR` | 数据目录旁的 `skills/arxiv-latex-repair` | 编译修复经验（`SKILL.md`）的存放目录 |
 
 ## LaTeX 配置

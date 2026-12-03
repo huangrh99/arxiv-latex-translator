@@ -97,9 +97,12 @@
             <summary>后端连接设置</summary>
             <div class="backend-row">
               <input id="backend-url" type="url" placeholder="例如 https://translator.example.com">
-              <button id="save-backend" type="button">保存地址</button>
             </div>
-            <p class="hint">GitHub Pages 页面需要填入可从浏览器访问的 HTTPS 后端地址。地址只保存在当前浏览器。</p>
+            <div class="backend-row">
+              <input id="backend-token" type="password" autocomplete="off" placeholder="访问令牌（后端设置了令牌时填写）">
+              <button id="save-backend" type="button">保存</button>
+            </div>
+            <p class="hint">GitHub Pages 页面需要填入可从浏览器访问的 HTTPS 后端地址。地址和令牌只保存在当前浏览器。</p>
           </details>
           <div id="status" hidden>
             <div id="job-card" hidden>
@@ -126,8 +129,8 @@
         </section>
       </div>
     </main>
-    <script src="config.js?v=20261120h"></script>
-    <script src="formatters.js?v=20261120h"></script>
+    <script src="config.js?v=20261202a"></script>
+    <script src="formatters.js?v=20261202a"></script>
     <script>
       const form = document.getElementById('job-form');
       const button = document.getElementById('submit');
@@ -152,6 +155,7 @@
       const codexStatusDetail = document.getElementById('codex-status-detail');
       const backendUrl = document.getElementById('backend-url');
       const saveBackend = document.getElementById('save-backend');
+      const backendToken = document.getElementById('backend-token');
       const queryApiBase = new URLSearchParams(window.location.search).get('api') || '';
       const storedApiBase = readStoredApiBase();
       const configuredApiBase = window.ARXIV_API_BASE || queryApiBase || storedApiBase;
@@ -165,6 +169,7 @@
       let timer;
 
       backendUrl.value = apiBase;
+      backendToken.value = window.arxivReadToken();
 
       function readStoredApiBase() {
         try {
@@ -182,6 +187,8 @@
         }
       }
 
+      const unauthorizedMessage = '访问令牌无效或未填写，请在“后端连接设置”中填写令牌';
+
       function connectionMessage() {
         return apiBase ? `无法连接后端，请检查 ${apiBase} 是否正在运行并允许跨域访问` : '无法连接后端，请先配置后端地址';
       }
@@ -197,6 +204,10 @@
       async function loadCodexStatus() {
         try {
           const response = await fetch(apiUrl('/api/status'));
+          if (response.status === 401) {
+            renderCodexStatus({status: 'disconnected', message: unauthorizedMessage});
+            return;
+          }
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
           renderCodexStatus(data.codex_cli);
@@ -257,11 +268,17 @@
       saveBackend.addEventListener('click', () => {
         apiBase = backendUrl.value.trim().replace(/\/+$/, '');
         storeApiBase(apiBase);
+        try {
+          localStorage.setItem('arxiv-translator-token', backendToken.value.trim());
+        } catch (error) {
+          // Some file:// browser contexts disable local storage.
+        }
+        loadCodexStatus();
         loadHistory();
       });
 
       function apiUrl(path) {
-        return `${apiBase}${path}`;
+        return window.arxivWithToken(`${apiBase}${path}`);
       }
 
       function escapeHtml(value) {
@@ -298,6 +315,10 @@
         try {
           const query = encodeURIComponent(historyQuery.value.trim());
           const response = await fetch(apiUrl(`/api/jobs?query=${query}`));
+          if (response.status === 401) {
+            if (requestId === historyRequest) historyList.innerHTML = `<div class="history-empty">${escapeHtml(unauthorizedMessage)}</div>`;
+            return;
+          }
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
           if (requestId !== historyRequest) return;

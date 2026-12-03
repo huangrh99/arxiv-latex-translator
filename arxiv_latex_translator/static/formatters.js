@@ -83,7 +83,7 @@
 // onProgress receives each intermediate job state; the resolved value is the final job.
 window.arxivTranslateAppendix = async function arxivTranslateAppendix(apiUrl, jobId, onProgress) {
   const jobUrl = apiUrl(`/api/jobs/${encodeURIComponent(jobId)}`);
-  const started = await fetch(`${jobUrl}/appendix`, { method: 'POST' });
+  const started = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/appendix`), { method: 'POST' });
   let job = await started.json().catch(() => ({}));
   if (!started.ok) throw new Error(job.error || `HTTP ${started.status}`);
   while (job.status === 'queued' || job.status === 'running') {
@@ -99,4 +99,16 @@ window.arxivTranslateAppendix = async function arxivTranslateAppendix(apiUrl, jo
 
 window.arxivPendingAppendixCount = function arxivPendingAppendixCount(job) {
   return job && job.status === 'completed' && Array.isArray(job.appendix_files) ? job.appendix_files.length : 0;
+};
+
+// Backend access token, kept only in this browser. Appended as ?token= so that
+// fetches, download links and pdf.js all authenticate the same way.
+window.arxivReadToken = function arxivReadToken() {
+  try { return localStorage.getItem('arxiv-translator-token') || ''; } catch (error) { return ''; }
+};
+
+window.arxivWithToken = function arxivWithToken(url) {
+  const token = window.arxivReadToken();
+  if (!token) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 };

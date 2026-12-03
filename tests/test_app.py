@@ -60,3 +60,32 @@ def test_health_and_invalid_job_request(tmp_path: Path) -> None:
     assert response.status == 400
     server.shutdown()
     server.server_close()
+
+
+def test_access_token_protects_api_only(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("ARXIV_ACCESS_TOKEN", "secret-token")
+    manager = JobManager(tmp_path / "jobs")
+    server = create_server("127.0.0.1", 0, manager)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = HTTPConnection("127.0.0.1", server.server_address[1])
+
+    def status(method: str, path: str, headers: dict[str, str] | None = None, body: str | None = None) -> int:
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        response.read()
+        return response.status
+
+    assert status("GET", "/") == 200
+    assert status("GET", "/healthz") == 200
+    assert status("OPTIONS", "/api/jobs") == 204
+    assert status("GET", "/api/status") == 401
+    assert status("GET", "/api/jobs?token=wrong") == 401
+    assert status("POST", "/api/jobs", body=json.dumps({"source": "bad"})) == 401
+    assert status("HEAD", "/api/jobs/missing/pdf") == 401
+    assert status("GET", "/api/status?token=secret-token") == 200
+    assert status("GET", "/api/jobs?query=&token=secret-token") == 200
+    assert status("GET", "/api/jobs", headers={"X-Access-Token": "secret-token"}) == 200
+    assert status("POST", "/api/jobs?token=secret-token", body=json.dumps({"source": "bad"})) == 400
+    server.shutdown()
+    server.server_close()

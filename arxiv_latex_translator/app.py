@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import mimetypes
 import os
@@ -29,11 +30,28 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+    def _unauthorized(self, parsed, *, head_only: bool = False) -> bool:
+        """Reject /api requests without the configured ARXIV_ACCESS_TOKEN; True when rejected."""
+        expected = os.environ.get("ARXIV_ACCESS_TOKEN", "")
+        if not expected or not parsed.path.startswith("/api/"):
+            return False
+        supplied = self.headers.get("X-Access-Token") or parse_qs(parsed.query).get("token", [""])[0]
+        if hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+            return False
+        if head_only:
+            self.send_response(HTTPStatus.UNAUTHORIZED)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            self._json({"error": "访问令牌无效或未填写"}, HTTPStatus.UNAUTHORIZED)
+        return True
 
     def _send_file(self, path: Path, content_type: str | None = None, allowed_root: Path | None = None, head_only: bool = False) -> None:
         try:
@@ -72,12 +90,14 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_HEAD(self) -> None:
         parsed = urlparse(self.path)
+        if self._unauthorized(parsed, head_only=True):
+            return
         path = parsed.path.rstrip("/") or "/"
         if path == "/":
             self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8", STATIC_DIR, head_only=True)
@@ -109,6 +129,8 @@ class TranslatorHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if self._unauthorized(parsed):
+            return
         path = parsed.path.rstrip("/") or "/"
         if path == "/":
             self._send_file(STATIC_DIR / "index.html", "text/html; charset=utf-8", STATIC_DIR)
@@ -170,6 +192,8 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             payload = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._json({"error": "请求必须是 JSON"}, HTTPStatus.BAD_REQUEST)
+            return
+        if self._unauthorized(parsed):
             return
 
         if path == "/api/jobs":

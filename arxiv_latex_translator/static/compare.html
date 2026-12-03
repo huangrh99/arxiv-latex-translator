@@ -85,10 +85,10 @@
         <div class="viewer-host" id="translated-viewer"></div>
       </section>
     </main>
-    <script src="config.js?v=20261120h"></script>
-    <script src="formatters.js?v=20261120h"></script>
+    <script src="config.js?v=20261202a"></script>
+    <script src="formatters.js?v=20261202a"></script>
     <script type="module">
-      import { createPdfViewer } from './pdf-viewer.js?v=20261120h';
+      import { createPdfViewer } from './pdf-viewer.js?v=20261202a';
 
       const params = new URLSearchParams(window.location.search);
       const jobId = params.get('job') || '';
@@ -122,7 +122,7 @@
       }
 
       const apiBase = (configuredApiBase || inferBackendBase()).replace(/\/+$/, '');
-      function apiUrl(path) { return `${apiBase}${path}`; }
+      function apiUrl(path) { return window.arxivWithToken(`${apiBase}${path}`); }
       function escapeHtml(value) { return String(value ?? '').replace(/[&<>'"]/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[character])); }
       function showNotice(text, isError = false) {
         notice.hidden = false;
