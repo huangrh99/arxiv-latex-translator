@@ -588,3 +588,26 @@ def test_view_pdf_uses_smaller_copy_and_refreshes(tmp_path, monkeypatch) -> None
     assert compiler.view_pdf(pdf).read_bytes() == pdf.read_bytes()
     monkeypatch.setattr(compiler, "_ghostscript", lambda: (_ for _ in ()).throw(AssertionError("should reuse")))
     assert compiler.view_pdf(pdf).read_bytes() == pdf.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("source", "hidden"),
+    [
+        ("\\captionof{figure}{A plot of the loss.}\n", "figure"),
+        ("\\SetMathAlphabet{\\mathsfit}{bold}{\\encodingdefault}{\\sfdefault}{bx}{sl}\n", "bold"),
+        ("\\sethlcolor{yellow1} We highlight it.\n", "yellow1"),
+        ("It takes \\num{1e4} steps.\n", "1e4"),
+        ("\\addcontentsline{toc}{section}{Appendix} We add it.\n", "toc"),
+        ("\\startcontents[sections]\n\\printcontents[sections]{l}{1}{}\n", "sections"),
+        ("\\icmlsetsymbol{equal}{*}\n", "equal"),
+        ("\\tablestyle{4pt}{1.1} We list results.\n", "4pt"),
+        ("\\mycustomgap{-2mm}{0.5\\linewidth} Next we discuss.\n", "mm"),
+        ("Code is at https://github.com/org/repo_name. We release it.\n", "github"),
+    ],
+)
+def test_non_prose_arguments_are_protected(source: str, hidden: str) -> None:
+    assert hidden not in _translatable(source)
+
+
+def test_prose_in_custom_macro_stays_translatable() -> None:
+    assert "Our results" in _translatable("\\mypara{Our results} are strong.\n")

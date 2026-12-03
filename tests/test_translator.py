@@ -102,3 +102,43 @@ def test_cjk_microtype_document_compiles(monkeypatch, tmp_path: Path) -> None:
     result = compile_latex(root, tmp_path / "artifacts")
     assert result.returncode == 0
     assert result.pdf_path is not None
+
+
+def test_prebuilt_bbl_is_used_when_bib_is_missing(tmp_path: Path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    root.write_text("\\documentclass{article}\n\\begin{document}\n\\cite{a}\n\\bibliographystyle{plain}\n\\bibliography{refs,more}\n\\end{document}\n")
+    (tmp_path / "main.bbl").write_text("\\begin{thebibliography}{1}\\bibitem{a} A.\\end{thebibliography}\n")
+    _prepare_for_xelatex(root)
+    text = root.read_text()
+    assert "\\input{main.bbl}" in text and "\\bibliography{" not in text
+
+    (tmp_path / "refs.bib").write_text("@misc{a, title={A}}\n")
+    root.write_text("\\documentclass{article}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}\n")
+    _prepare_for_xelatex(root)
+    assert "\\bibliography{refs}" in root.read_text()
+
+
+def test_pdftex_driver_options_are_removed(tmp_path: Path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    root.write_text("\\documentclass[pdftex,11pt]{article}\n\\usepackage[pdftex,colorlinks]{hyperref}\n\\usepackage[pdftex]{graphicx}\n\\begin{document}\nx\n\\end{document}\n")
+    _prepare_for_xelatex(root)
+    text = root.read_text()
+    assert "pdftex" not in text
+    assert "\\documentclass[11pt]{article}" in text and "\\usepackage[colorlinks]{hyperref}" in text and "\\usepackage{graphicx}" in text
+
+
+def test_microtype_from_style_file_with_disable_ligatures_compiles(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LATEX_COMMAND", "xelatex")
+    (tmp_path / "paperstyle.sty").write_text("\\RequirePackage{microtype}\n")
+    root = tmp_path / "main.tex"
+    root.write_text(
+        "\\documentclass{article}\n\\usepackage{paperstyle}\n\\DisableLigatures{encoding = *, family = tt*}\n"
+        "\\begin{document}\n中文\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    result = compile_latex(root, tmp_path / "artifacts")
+    assert result.returncode == 0, result.stdout[-1500:]

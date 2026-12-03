@@ -48,6 +48,57 @@ def compiler_command(root: Path) -> list[str]:
     return command
 
 
+_DRIVER_OPTIONS = {"pdftex", "dvips", "dvipdfm", "dvipdfmx", "xdvi", "vtex"}
+_MICROTYPE_HOOK = (
+    "\\ifdefined\\AddToHook\\AddToHook{package/microtype/after}"
+    "{\\microtypesetup{activate=false}\\renewcommand\\DisableLigatures[2][]{}}\\fi\n"
+)
+
+
+def _drop_driver_options(text: str) -> str:
+    """Remove pdfTeX/dvips driver options, which make hyperref or graphicx fail under XeLaTeX."""
+
+    def clean(match: re.Match[str]) -> str:
+        options = [option for option in match.group(2).split(",") if option.strip() and option.strip() not in _DRIVER_OPTIONS]
+        return match.group(1) + (f"[{','.join(options)}]" if options else "") + match.group(3)
+
+    return re.sub(r"(\\(?:documentclass|usepackage|RequirePackage))\[([^\]]*)\](\s*\{)", clean, text)
+
+
+def _use_prebuilt_bibliography(root: Path, text: str) -> str:
+    """Use the shipped <root>.bbl when the .bib files named by \\bibliography are not in the source.
+
+    Running BibTeX without its database would replace the author's .bbl with an empty one.
+    """
+
+    prebuilt = root.with_suffix(".bbl")
+    if not prebuilt.is_file():
+        return text
+
+    def replace(match: re.Match[str]) -> str:
+        names = [name.strip() for name in match.group(1).split(",") if name.strip()]
+        missing = [name for name in names if not (root.parent / (name if name.endswith(".bib") else f"{name}.bib")).is_file()]
+        return f"\\input{{{prebuilt.name}}}" if missing else match.group(0)
+
+    return re.sub(r"\\bibliography\{([^}]*)\}", replace, text)
+
+
+def _prepare_for_xelatex(root: Path) -> None:
+    """Adjust pdfTeX-specific source so it compiles with XeLaTeX or Tectonic."""
+
+    for path in [root, *sorted(candidate for candidate in root.parent.rglob("*.tex") if candidate != root)]:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        updated = _use_prebuilt_bibliography(root, _drop_driver_options(text))
+        if path == root and _MICROTYPE_HOOK not in updated:
+            match = re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{[^}]+\}[^\n]*\n?", updated)
+            if match:
+                # microtype may be loaded by a class or style file; its letterspacing and
+                # \\DisableLigatures only work with pdfTeX.
+                updated = updated[: match.end()] + _MICROTYPE_HOOK + updated[match.end() :]
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
+
+
 def _ensure_cjk_support(root: Path) -> bool:
     text = root.read_text(encoding="utf-8", errors="replace")
     source_files = [root, *sorted(path for path in root.parent.rglob("*.tex") if path != root)]
@@ -80,6 +131,7 @@ def _ensure_cjk_support(root: Path) -> bool:
 
 
 def compile_latex(root: Path, artifact_dir: Path) -> CompileResult:
+    _prepare_for_xelatex(root)
     has_cjk = _ensure_cjk_support(root)
     command = compiler_command(root)
     if has_cjk and "pdflatex" in Path(command[0]).name.lower():

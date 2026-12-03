@@ -171,6 +171,26 @@ CONFIG_COMMANDS = {
     "phantom",
     "hphantom",
     "vphantom",
+    "SetMathAlphabet",
+    "DeclareMathVersion",
+    "SetSymbolFont",
+    "DeclareSymbolFont",
+    "DeclareSymbolFontAlphabet",
+    "DeclareMathSymbol",
+    "DeclareFontFamily",
+    "DeclareFontShape",
+    "num",
+    "SI",
+    "si",
+    "qty",
+    "unit",
+    "ang",
+    "numrange",
+    "SIrange",
+    "startcontents",
+    "stopcontents",
+    "printcontents",
+    "icmlsetsymbol",
 }
 
 # Commands whose first N mandatory arguments are colors, sizes, or specs; later arguments are prose.
@@ -203,6 +223,9 @@ LEADING_ARGUMENT_COMMANDS = {
     "cmidrule": 1,
     "hyperlink": 1,
     "hypertarget": 1,
+    "captionof": 1,
+    "sethlcolor": 1,
+    "addcontentsline": 2,
 }
 
 MACRO_DEFINITION_COMMANDS = {
@@ -500,6 +523,13 @@ def _read_environment_arguments(text: str, start: int) -> int:
             return cursor
 
 
+_DIMENSION_RE = re.compile(
+    r"\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|em|ex|mm|cm|in|bp|pc|sp|mu|px|fill?|\\[A-Za-z]+)?\s*"
+)
+# Bare URLs in prose; trailing sentence punctuation stays outside.
+_URL_RE = re.compile(r"(?:https?://|www\.)[^\s{}\\%$&]*[^\s{}\\%$&.,;:!?)\]]")
+
+
 def tokenize_latex(text: str) -> list[Token]:
     tokens: list[Token] = []
 
@@ -610,13 +640,25 @@ def tokenize_latex(text: str) -> list[Token]:
             index = protected_end
             continue
 
+        if text[index] in "{[":
+            group_end = _read_balanced(text, index, text[index], "}" if text[index] == "{" else "]")
+            if _DIMENSION_RE.fullmatch(text[index + 1 : group_end - 1]):
+                # A bare number or length, e.g. {4pt} or {0.5\\linewidth}, is never prose.
+                add("protected", text[index:group_end])
+                index = group_end
+                continue
         if text[index] in "{}[]&":
             add("protected", text[index])
             index += 1
             continue
+        url = _URL_RE.match(text, index)
+        if url:
+            add("protected", url.group(0))
+            index = url.end()
+            continue
 
         end = index + 1
-        while end < len(text) and text[end] not in "\\%$\n{}[]&":
+        while end < len(text) and text[end] not in "\\%$\n{}[]&" and not _URL_RE.match(text, end):
             end += 1
         add("translatable", text[index:end])
         index = end
