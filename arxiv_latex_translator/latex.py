@@ -106,6 +106,33 @@ FULL_COMMANDS = {
     "graphicspath",
 }
 
+# Setup commands whose bracket and brace arguments are names, options, or lengths rather than prose.
+CONFIG_COMMANDS = {
+    "documentclass",
+    "usepackage",
+    "RequirePackage",
+    "PassOptionsToPackage",
+    "definecolor",
+    "colorlet",
+    "usetikzlibrary",
+    "usepgfplotslibrary",
+    "tikzset",
+    "pgfplotsset",
+    "hypersetup",
+    "captionsetup",
+    "lstset",
+    "sisetup",
+    "geometry",
+    "setlength",
+    "addtolength",
+    "newlength",
+    "setcounter",
+    "addtocounter",
+    "newcounter",
+    "newcolumntype",
+    "pgfmathsetmacro",
+}
+
 TRANSLATION_PROMPT = """Role: you are a senior academic translator and LaTeX expert. You write precise, fluent
 Simplified Chinese for machine learning, computer vision, and robotics papers, use the standard
 Chinese terminology of these fields, and know LaTeX syntax thoroughly: commands, environments,
@@ -268,6 +295,22 @@ def _environment_end(text: str, start: int, environment: str) -> int | None:
     return None
 
 
+def _read_arguments(text: str, start: int) -> int:
+    """Return the end of the optional and mandatory argument groups that follow a command."""
+
+    cursor = start
+    while True:
+        lookahead = cursor
+        while lookahead < len(text) and text[lookahead] in " \t":
+            lookahead += 1
+        if lookahead < len(text) and text[lookahead] == "[":
+            cursor = _read_balanced(text, lookahead, "[", "]")
+        elif lookahead < len(text) and text[lookahead] == "{":
+            cursor = _read_balanced(text, lookahead)
+        else:
+            return cursor
+
+
 def tokenize_latex(text: str) -> list[Token]:
     tokens: list[Token] = []
 
@@ -315,6 +358,11 @@ def tokenize_latex(text: str) -> list[Token]:
                 definition_end = _read_macro_definition(text, index, end)
                 add("protected", text[index:definition_end])
                 index = definition_end
+                continue
+            if command_name in CONFIG_COMMANDS:
+                arguments_end = _read_arguments(text, end)
+                add("protected", text[index:arguments_end])
+                index = arguments_end
                 continue
             if command_name in {"begin", "end"}:
                 env_start = end

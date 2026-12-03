@@ -384,3 +384,25 @@ def test_single_word_headings_still_need_translation() -> None:
 
     assert _needs_translation("LATEXPROT0001XIntroductionLATEXPROT0002X")
     assert not _needs_translation("LATEXPROT0001XtLATEXPROT0002X\n  LATEXPROT0003Xskip=0pt,justification=centeringLATEXPROT0004X 0pt")
+
+
+def test_preamble_configuration_arguments_are_protected() -> None:
+    from arxiv_latex_translator.latex import looks_untranslated, tokenize_latex
+
+    preamble = (
+        "\\usepackage{etex}\n\\usepackage[utf8]{inputenc}\n\\usepackage{xargs}\n\\usepackage{todonotes}\n"
+        "\\usepackage{amsmath}\n\\usepackage{dsfont}\n\\usepackage{longtable}\n\\usepackage{fontawesome}\n"
+        "\\definecolor{darkblue}{RGB}{84, 112, 198}\n\\definecolor{lightblue}{rgb}{0.85, 0.95, 1.0}\n"
+        "\\usetikzlibrary{calc,positioning}\n\\setlength{\\tabcolsep}{4pt}\n\\hypersetup{colorlinks=true, linkcolor=darkblue}\n"
+    )
+    assert not [token for token in tokenize_latex(preamble) if token.kind == "translatable" and token.value.strip()]
+    assert not looks_untranslated(preamble, preamble)
+
+
+def test_prose_after_configuration_command_stays_translatable() -> None:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    translatable = "".join(
+        token.value for token in tokenize_latex("\\setlength{\\parskip}{2pt} We propose a new method.\n") if token.kind == "translatable"
+    )
+    assert "We propose a new method." in translatable
