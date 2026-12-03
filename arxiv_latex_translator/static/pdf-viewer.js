@@ -565,6 +565,10 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
     const loadingTask = pdfjsLib.getDocument({
       url: source,
       withCredentials: false,
+      // The backend can be on a slow uplink: fetch only the byte ranges the visible pages need,
+      // instead of one long whole-file request that a proxy may cut off.
+      disableStream: true,
+      disableAutoFetch: true,
       cMapUrl: `${PDFJS_ASSETS_URL}/cmaps/`,
       cMapPacked: true,
       standardFontDataUrl: `${PDFJS_ASSETS_URL}/standard_fonts/`,

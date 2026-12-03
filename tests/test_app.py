@@ -89,3 +89,69 @@ def test_access_token_protects_api_only(tmp_path: Path, monkeypatch) -> None:
     assert status("POST", "/api/jobs?token=secret-token", body=json.dumps({"source": "bad"})) == 400
     server.shutdown()
     server.server_close()
+
+
+def _serve(manager: JobManager) -> HTTPConnection:
+    server = create_server("127.0.0.1", 0, manager)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return HTTPConnection("127.0.0.1", server.server_address[1])
+
+
+def _completed_job_with_pdf(tmp_path: Path) -> tuple[JobManager, bytes]:
+    manager = JobManager(tmp_path / "jobs")
+    artifacts = tmp_path / "jobs" / "2401.12345-pdf" / "artifacts"
+    artifacts.mkdir(parents=True)
+    body = bytes(range(256)) * 400
+    (artifacts / "translated.pdf").write_bytes(body)
+    manager._jobs["2401.12345-pdf"] = Job(
+        id="2401.12345-pdf",
+        source="2401.12345",
+        arxiv_id="2401.12345",
+        status="completed",
+        pdf_path=str(artifacts / "translated.pdf"),
+    )
+    return manager, body
+
+
+def test_pdf_supports_range_requests_and_caching(tmp_path: Path) -> None:
+    manager, body = _completed_job_with_pdf(tmp_path)
+    connection = _serve(manager)
+
+    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf", headers={"Range": "bytes=100-199"})
+    response = connection.getresponse()
+    assert response.status == 206
+    assert response.read() == body[100:200]
+    assert response.getheader("Content-Range") == f"bytes 100-199/{len(body)}"
+    assert response.getheader("Accept-Ranges") == "bytes"
+    assert "Content-Range" in response.getheader("Access-Control-Expose-Headers")
+    assert "max-age" in response.getheader("Cache-Control")
+
+    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf", headers={"Range": "bytes=-50"})
+    response = connection.getresponse()
+    assert response.status == 206 and response.read() == body[-50:]
+
+    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf", headers={"Range": f"bytes={len(body)}-"})
+    response = connection.getresponse()
+    response.read()
+    assert response.status == 416
+
+    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf")
+    response = connection.getresponse()
+    assert response.status == 200 and response.read() == body
+
+    connection.request("OPTIONS", "/api/jobs/2401.12345-pdf/pdf", headers={"Access-Control-Request-Headers": "range"})
+    response = connection.getresponse()
+    response.read()
+    assert "Range" in response.getheader("Access-Control-Allow-Headers")
+
+
+def test_view_pdf_falls_back_to_original(tmp_path: Path, monkeypatch) -> None:
+    from arxiv_latex_translator import compiler
+
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: None)
+    manager, body = _completed_job_with_pdf(tmp_path)
+    assert manager._jobs["2401.12345-pdf"].to_dict()["view_pdf_url"] == "/api/jobs/2401.12345-pdf/view"
+    connection = _serve(manager)
+    connection.request("GET", "/api/jobs/2401.12345-pdf/view")
+    response = connection.getresponse()
+    assert response.status == 200 and response.read() == body

@@ -130,7 +130,7 @@ tailscale funnel --bg --https=8443 --set-path=/arxiv-translator http://127.0.0.1
 
 后端状态接口为 `GET /api/status`，返回最近一次 Codex CLI 调用的状态。`未验证`表示服务启动后还没有新的实际调用，`已连接`表示最近一次调用成功，`认证失效`和`调用错误`会显示最近一次失败原因。
 
-完成任务后，页面会提供中文译文 PDF、原文 arXiv PDF、翻译源码和编译日志。通过「对照阅读」可以在同一页面左右打开原文 PDF 与中文译文 PDF。原文 PDF 由 arXiv 在线提供，中文 PDF 由本服务生成并在线提供。
+完成任务后，页面会提供中文译文 PDF、原文 arXiv PDF、翻译源码和编译日志。阅读页加载的是压缩版 PDF（`/api/jobs/{id}/view`）：服务首次访问时用 Ghostscript 把图片降到 150 dpi 并线性化，文字和矢量图不变；没有安装 Ghostscript 或压缩后反而更大时使用原版。下载链接始终提供原版。PDF 接口支持 HTTP Range，阅读器只按需请求当前页面需要的数据，适合上行较慢的后端。Mac mini 上需要 `brew install ghostscript`。通过「对照阅读」可以在同一页面左右打开原文 PDF 与中文译文 PDF。原文 PDF 由 arXiv 在线提供，中文 PDF 由本服务生成并在线提供。
 
 失败任务可以点击「复用源码重试」。重试次数不设上限，会保留已下载的源码归档、解压目录、片段缓存和已经完成的 TeX 文件，只继续未完成的翻译块并重新编译。每个块都是独立的 Codex CLI 调用，同一文件默认最多并行 3 个块。
 

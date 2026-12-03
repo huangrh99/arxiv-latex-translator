@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,3 +111,57 @@ def compile_latex(root: Path, artifact_dir: Path) -> CompileResult:
         pdf_path = artifact_dir / "translated.pdf"
         shutil.copy2(produced_pdf, pdf_path)
     return CompileResult(tuple(command), returncode, stdout, stderr, pdf_path, duration)
+
+
+_view_lock = threading.Lock()
+
+
+def _ghostscript() -> str | None:
+    return shutil.which("gs") or next((path for path in ("/opt/homebrew/bin/gs", "/usr/local/bin/gs") if Path(path).is_file()), None)
+
+
+def view_pdf(pdf_path: Path) -> Path:
+    """Return a smaller copy of ``pdf_path`` for in-browser reading, creating it on first use.
+
+    Images are downsampled to 150 dpi while text and vector graphics stay intact, and the
+    result is linearized so a viewer can show the first page early. Falls back to the
+    original when Ghostscript is unavailable; when the copy would be larger, the view is a copy of
+    the original so the decision is cached.
+    """
+
+    view_path = pdf_path.with_name(f"{pdf_path.stem}-view.pdf")
+    with _view_lock:
+        if view_path.is_file() and view_path.stat().st_mtime >= pdf_path.stat().st_mtime:
+            return view_path
+        gs = _ghostscript()
+        if gs is None:
+            return pdf_path
+        temporary = view_path.with_suffix(".tmp.pdf")
+        command = [
+            gs,
+            "-sDEVICE=pdfwrite",
+            "-dCompatibilityLevel=1.5",
+            "-dPDFSETTINGS=/ebook",
+            "-dDetectDuplicateImages=true",
+            "-dFastWebView=true",
+            "-dNOPAUSE",
+            "-dBATCH",
+            "-dQUIET",
+            f"-sOutputFile={temporary}",
+            str(pdf_path),
+        ]
+        try:
+            completed = subprocess.run(command, capture_output=True, timeout=float(os.environ.get("ARXIV_VIEW_PDF_TIMEOUT_SECONDS", "180")), check=False)
+            usable = completed.returncode == 0 and temporary.is_file() and temporary.stat().st_size < pdf_path.stat().st_size
+        except (OSError, subprocess.TimeoutExpired):
+            usable = False
+        if usable:
+            os.replace(temporary, view_path)
+        else:
+            # Remember that this PDF does not compress, so later requests do not rerun Ghostscript.
+            temporary.unlink(missing_ok=True)
+            shutil.copyfile(pdf_path, view_path)
+        source_mtime = pdf_path.stat().st_mtime
+        if view_path.stat().st_mtime < source_mtime:
+            os.utime(view_path, (source_mtime, source_mtime))
+        return view_path

@@ -85,10 +85,10 @@
         <div class="viewer-host" id="translated-viewer"></div>
       </section>
     </main>
-    <script src="config.js?v=20261203a"></script>
-    <script src="formatters.js?v=20261203a"></script>
+    <script src="config.js?v=20261204a"></script>
+    <script src="formatters.js?v=20261204a"></script>
     <script type="module">
-      import { createPdfViewer } from './pdf-viewer.js?v=20261203a';
+      import { createPdfViewer } from './pdf-viewer.js?v=20261204a';
 
       const params = new URLSearchParams(window.location.search);
       const jobId = params.get('job') || '';
@@ -246,7 +246,7 @@
               onActivate: () => { activeViewer = originalViewer; },
               onPositionChange: position => { if (syncPages && translatedViewer) translatedViewer.setPosition(position); },
             }),
-            createPdfViewer(document.getElementById('translated-viewer'), apiUrl(`${job.pdf_url}?v=${job.updated_at || ''}`), {
+            createPdfViewer(document.getElementById('translated-viewer'), apiUrl(`${job.view_pdf_url || job.pdf_url}?v=${job.updated_at || ''}`), {
               label: '译文',
               storageKey: `${job.id}:translated`,
               onActivate: () => { activeViewer = translatedViewer; },

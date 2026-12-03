@@ -6,11 +6,13 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from .compiler import view_pdf
 from .pipeline import JobManager
 
 
@@ -30,7 +32,7 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token, Range")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -67,16 +69,58 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             self._json({"error": "文件不存在"}, HTTPStatus.NOT_FOUND)
             return
         size = path.stat().st_size
-        self.send_response(HTTPStatus.OK)
+        start, end = 0, size - 1
+        status = HTTPStatus.OK
+        requested = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        if requested and (requested.group(1) or requested.group(2)):
+            if requested.group(1):
+                start = int(requested.group(1))
+                end = min(int(requested.group(2)), size - 1) if requested.group(2) else size - 1
+            else:
+                start = max(size - int(requested.group(2)), 0)
+            if start >= size or start > end:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            status = HTTPStatus.PARTIAL_CONTENT
+        self.send_response(status)
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length")
+        self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Type", content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
-        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Length", str(end - start + 1))
+        if status == HTTPStatus.PARTIAL_CONTENT:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        if allowed_root is None:
+            # Job files are addressed with a ?v= version, so a browser may reuse them; static pages must stay fresh.
+            self.send_header("Cache-Control", "private, max-age=86400")
         self.end_headers()
         if head_only:
             return
+        remaining = end - start + 1
         with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
+            stream.seek(start)
+            while remaining > 0 and (chunk := stream.read(min(1024 * 1024, remaining))):
                 self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    @staticmethod
+    def _job_files(job) -> dict[str, tuple[str | None, str]]:
+        return {
+            "pdf": (job.pdf_path, "application/pdf"),
+            "view": (job.pdf_path, "application/pdf"),
+            "source": (job.source_path, "application/zip"),
+            "log": (job.log_path, "text/plain; charset=utf-8"),
+        }
+
+    @staticmethod
+    def _job_file_path(kind: str, value: str) -> Path:
+        path = Path(value)
+        # The reading view gets a compressed copy; downloads keep the original PDF.
+        return view_pdf(path) if kind == "view" and path.is_file() else path
 
     def _send_static_asset(self, path: str, *, head_only: bool = False) -> bool:
         asset = STATIC_ASSETS.get(path.lstrip("/"))
@@ -90,7 +134,7 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.NO_CONTENT)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Access-Token, Range")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -116,12 +160,12 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             if job is None:
                 self._json({"error": "任务不存在"}, HTTPStatus.NOT_FOUND)
                 return
-            files = {"pdf": (job.pdf_path, "application/pdf"), "source": (job.source_path, "application/zip"), "log": (job.log_path, "text/plain; charset=utf-8")}
+            files = self._job_files(job)
             item = files.get(parts[4])
             if item is None or item[0] is None:
                 self._json({"error": "文件尚未生成"}, HTTPStatus.NOT_FOUND)
                 return
-            self._send_file(Path(item[0]), item[1], head_only=True)
+            self._send_file(self._job_file_path(parts[4], item[0]), item[1], head_only=True)
             return
         self.send_response(HTTPStatus.NOT_FOUND)
         self.send_header("Content-Length", "0")
@@ -167,12 +211,12 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             if job is None:
                 self._json({"error": "任务不存在"}, HTTPStatus.NOT_FOUND)
                 return
-            files = {"pdf": (job.pdf_path, "application/pdf"), "source": (job.source_path, "application/zip"), "log": (job.log_path, "text/plain; charset=utf-8")}
+            files = self._job_files(job)
             item = files.get(parts[4])
             if item is None or item[0] is None:
                 self._json({"error": "文件尚未生成"}, HTTPStatus.NOT_FOUND)
                 return
-            self._send_file(Path(item[0]), item[1])
+            self._send_file(self._job_file_path(parts[4], item[0]), item[1])
             return
         self._json({"error": "路径不存在"}, HTTPStatus.NOT_FOUND)
 

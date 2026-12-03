@@ -552,3 +552,39 @@ def test_comments_are_removed_like_tex_does() -> None:
     assert strip_latex_comments("\\caption{First part\n% dropped\nsecond part}\n") == "\\caption{First part\nsecond part}\n"
     # % also eats the newline and the next line's indentation.
     assert strip_latex_comments("\\newcommand{\\x}{a}%\n    \\x and 50\\% more\n") == "\\newcommand{\\x}{a}\\x and 50\\% more\n"
+
+
+def _fake_ghostscript(tmp_path, output_bytes: int):
+    import stat
+    import sys
+
+    script = tmp_path / "fake_gs"
+    script.write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        "out = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('-sOutputFile='))\n"
+        f"open(out, 'wb').write(b'%PDF' + b'0' * {output_bytes})\n"
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return str(script)
+
+
+def test_view_pdf_uses_smaller_copy_and_refreshes(tmp_path, monkeypatch) -> None:
+    import os
+
+    from arxiv_latex_translator import compiler
+
+    pdf = tmp_path / "translated.pdf"
+    pdf.write_bytes(b"%PDF" + b"x" * 10000)
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: _fake_ghostscript(tmp_path, 1000))
+    view = compiler.view_pdf(pdf)
+    assert view.name == "translated-view.pdf" and view.stat().st_size < 2000
+
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: (_ for _ in ()).throw(AssertionError("should reuse")))
+    assert compiler.view_pdf(pdf) == view
+
+    pdf.write_bytes(b"%PDF" + b"y" * 10000)
+    os.utime(pdf, (view.stat().st_mtime + 10, view.stat().st_mtime + 10))
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: _fake_ghostscript(tmp_path, 20000))
+    assert compiler.view_pdf(pdf).read_bytes() == pdf.read_bytes()
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: (_ for _ in ()).throw(AssertionError("should reuse")))
+    assert compiler.view_pdf(pdf).read_bytes() == pdf.read_bytes()

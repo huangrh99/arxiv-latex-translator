@@ -25,7 +25,7 @@ from .arxiv import (
     included_tex_files,
     parse_arxiv_input,
 )
-from .compiler import compile_latex
+from .compiler import compile_latex, view_pdf
 from .build_check import inspect_build
 from .latex import ProtectedRegionError, _read_balanced, looks_untranslated, strip_latex_comments, tokenize_latex, translate_latex
 from .pricing import configured_pricing_model, token_cost
@@ -87,6 +87,7 @@ class Job:
             value["display_arxiv_id"] = self.arxiv_id
         if self.pdf_path:
             value["pdf_url"] = f"/api/jobs/{self.id}/pdf"
+            value["view_pdf_url"] = f"/api/jobs/{self.id}/view"
         if self.source_path:
             value["source_url"] = f"/api/jobs/{self.id}/source"
         if self.log_path:
@@ -1026,6 +1027,8 @@ Latest compiler log:
             return
 
         self._update(job, phase="package", progress=90, message="正在打包翻译后的源码")
+        # Prepare the compressed reading copy now so the first view does not wait for it.
+        threading.Thread(target=view_pdf, args=(result.pdf_path,), daemon=True).start()
         source_zip = artifact_dir / "translated-source.zip"
         generated_suffixes = {".aux", ".bbl", ".blg", ".fls", ".fdb_latexmk", ".log", ".out", ".toc", ".xdv"}
         with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED) as archive:
