@@ -54,6 +54,16 @@ PROTECTED_ENVIRONMENTS = {
     "verbatim*",
     "lstlisting",
     "minted",
+    "Verbatim",
+    "Verbatim*",
+    "BVerbatim",
+    "LVerbatim",
+    "SaveVerbatim",
+    "spverbatim",
+    "alltt",
+    "filecontents",
+    "filecontents*",
+    "tcblisting",
     "comment",
     "thebibliography",
     "tikzpicture",
@@ -131,6 +141,97 @@ CONFIG_COMMANDS = {
     "newcounter",
     "newcolumntype",
     "pgfmathsetmacro",
+    "newtheorem",
+    "theoremstyle",
+    "numberwithin",
+    "crefname",
+    "Crefname",
+    "pagestyle",
+    "thispagestyle",
+    "setcitestyle",
+    "bibpunct",
+    "addbibresource",
+    "tcbuselibrary",
+    "tcbset",
+    "lstdefinestyle",
+    "lstdefinelanguage",
+    "setmainfont",
+    "setsansfont",
+    "setmonofont",
+    "setCJKmainfont",
+    "newfontfamily",
+    "DeclareMathAlphabet",
+    "SetKwInOut",
+    "SetKwInput",
+    "SetKwProg",
+    "SetKwFunction",
+    "SetKw",
+    "includesvg",
+    "includepdf",
+    "phantom",
+    "hphantom",
+    "vphantom",
+}
+
+# Commands whose first N mandatory arguments are colors, sizes, or specs; later arguments are prose.
+LEADING_ARGUMENT_COMMANDS = {
+    "textcolor": 1,
+    "color": 1,
+    "colorbox": 1,
+    "fcolorbox": 2,
+    "pagecolor": 1,
+    "mathversion": 1,
+    "vspace": 1,
+    "hspace": 1,
+    "addvspace": 1,
+    "enlargethispage": 1,
+    "linespread": 1,
+    "resizebox": 2,
+    "scalebox": 1,
+    "rotatebox": 1,
+    "raisebox": 1,
+    "adjustbox": 1,
+    "parbox": 1,
+    "rule": 2,
+    "fontsize": 2,
+    "fontfamily": 1,
+    "fontseries": 1,
+    "fontshape": 1,
+    "multicolumn": 2,
+    "multirow": 2,
+    "cline": 1,
+    "cmidrule": 1,
+    "hyperlink": 1,
+    "hypertarget": 1,
+}
+
+MACRO_DEFINITION_COMMANDS = {
+    "newcommand",
+    "renewcommand",
+    "providecommand",
+    "def",
+    "gdef",
+    "edef",
+    "xdef",
+    "DeclareMathOperator",
+    "DeclareRobustCommand",
+    "newcommandx",
+    "renewcommandx",
+    "providecommandx",
+    "NewDocumentCommand",
+    "RenewDocumentCommand",
+    "ProvideDocumentCommand",
+    "DeclareDocumentCommand",
+    "newrobustcmd",
+    "renewrobustcmd",
+    "newenvironment",
+    "renewenvironment",
+    "NewDocumentEnvironment",
+    "RenewDocumentEnvironment",
+    "newtcolorbox",
+    "newtcbtheorem",
+    "algnewcommand",
+    "algrenewcommand",
 }
 
 TRANSLATION_PROMPT = """Role: you are a senior academic translator and LaTeX expert. You write precise, fluent
@@ -194,6 +295,23 @@ def _read_command(text: str, start: int) -> tuple[str, int]:
     return match.group(0), start + len(match.group(0))
 
 
+_BEGIN_RE = re.compile(r"\\begin\{([^}]+)\}")
+
+
+def _find_unescaped(text: str, delimiter: str, start: int) -> int:
+    """Find ``delimiter`` at or after ``start`` that is not escaped by an odd run of backslashes."""
+
+    position = text.find(delimiter, start)
+    while position >= 0:
+        backslashes = 0
+        while position - backslashes - 1 >= 0 and text[position - backslashes - 1] == "\\":
+            backslashes += 1
+        if backslashes % 2 == 0:
+            return position
+        position = text.find(delimiter, position + 1)
+    return -1
+
+
 def strip_latex_comments(text: str) -> str:
     """Remove source comments while leaving verbatim-like content unchanged."""
 
@@ -201,25 +319,21 @@ def strip_latex_comments(text: str) -> str:
     index = 0
     protected_environments = PROTECTED_ENVIRONMENTS | {"comment"}
     while index < len(text):
-        environment = re.match(r"\\begin\{([^}]+)\}", text[index:])
+        environment = _BEGIN_RE.match(text, index) if text.startswith("\\begin", index) else None
         if environment and environment.group(1) in protected_environments:
             name = environment.group(1)
-            end_match = re.search(r"\\end\{" + re.escape(name) + r"\}", text[index + environment.end() :])
+            end_match = re.compile(r"\\end\{" + re.escape(name) + r"\}").search(text, environment.end())
             if end_match is None:
                 result.append(text[index:])
                 break
-            end = index + environment.end() + end_match.end()
+            end = end_match.end()
             if name != "comment":
                 result.append(text[index:end])
             index = end
             continue
-        if text[index] == "\\" and text[index + 1 : index + 10].startswith(("verb", "lstinline")):
-            _, end = _read_command(text, index)
-            cursor = end + (1 if end < len(text) and text[end] == "*" else 0)
-            if cursor < len(text):
-                delimiter = text[cursor]
-                closing = text.find(delimiter, cursor + 1)
-                cursor = len(text) if closing < 0 else closing + 1
+        if text[index] == "\\" and _read_command(text, index)[0][1:] in INLINE_CODE_COMMANDS:
+            command, end = _read_command(text, index)
+            cursor = _inline_code_end(text, command[1:], end)
             result.append(text[index:cursor])
             index = cursor
             continue
@@ -244,16 +358,44 @@ def strip_latex_comments(text: str) -> str:
                 result.append(text[index:cursor])
                 index = cursor
                 continue
+            # Copy the whole control sequence so \\ followed by % is not read as an escaped \%.
+            result.append(text[index:end])
+            index = end
+            continue
         if text[index] == "%":
+            # Like TeX: drop the comment, its newline, and the next line's leading spaces.
+            # Leaving the newline would turn a full-line comment into a paragraph break.
             newline = text.find("\n", index)
             if newline < 0:
                 break
-            result.append("\n")
             index = newline + 1
+            while index < len(text) and text[index] in " \t":
+                index += 1
             continue
         result.append(text[index])
         index += 1
     return "".join(result)
+
+
+def _inline_code_end(text: str, name: str, end: int) -> int:
+    """Return the end of \\verb|..|, \\lstinline{..}, or \\mintinline{lang}{..} starting after the command name."""
+
+    cursor = end + (1 if text.startswith("*", end) else 0)
+    if name == "lstinline" and text.startswith("[", cursor):
+        cursor = _read_balanced(text, cursor, "[", "]")
+    if name == "mintinline":
+        if text.startswith("[", cursor):
+            cursor = _read_balanced(text, cursor, "[", "]")
+        cursor = _read_balanced(text, cursor)
+    if cursor >= len(text):
+        return len(text)
+    if text[cursor] == "{" and name != "verb":
+        return _read_balanced(text, cursor)
+    closing = text.find(text[cursor], cursor + 1)
+    return len(text) if closing < 0 else closing + 1
+
+
+INLINE_CODE_COMMANDS = {"verb", "lstinline", "mintinline"}
 
 
 def _read_macro_definition(text: str, start: int, command_end: int) -> int:
@@ -295,6 +437,13 @@ def _environment_end(text: str, start: int, environment: str) -> int | None:
     return None
 
 
+def _is_key_command(name: str) -> bool:
+    """Reference and citation commands (cref, labelcref, nameref, citealp, textcite, ...) take keys, not prose."""
+
+    lowered = name.lower()
+    return lowered != "href" and ("cite" in lowered or "cref" in lowered or lowered.endswith(("ref", "refrange")))
+
+
 def _read_arguments(text: str, start: int) -> int:
     """Return the end of the optional and mandatory argument groups that follow a command."""
 
@@ -305,6 +454,46 @@ def _read_arguments(text: str, start: int) -> int:
             lookahead += 1
         if lookahead < len(text) and text[lookahead] == "[":
             cursor = _read_balanced(text, lookahead, "[", "]")
+        elif lookahead < len(text) and text[lookahead] == "{":
+            cursor = _read_balanced(text, lookahead)
+        else:
+            return cursor
+
+
+def _read_leading_arguments(text: str, start: int, count: int) -> int:
+    """Return the end of a star, optional arguments, and the first ``count`` brace groups."""
+
+    cursor = start + (1 if text.startswith("*", start) else 0)
+    while True:
+        lookahead = cursor
+        while lookahead < len(text) and text[lookahead] in " \t":
+            lookahead += 1
+        if lookahead < len(text) and text[lookahead] == "[":
+            cursor = _read_balanced(text, lookahead, "[", "]")
+        elif count and lookahead < len(text) and text[lookahead] == "{":
+            cursor = _read_balanced(text, lookahead)
+            count -= 1
+        else:
+            return cursor
+
+
+def _read_environment_arguments(text: str, start: int) -> int:
+    """Return the end of an environment's placement, width, and option arguments.
+
+    An optional argument that reads like a title, such as a theorem name, stays translatable.
+    """
+
+    cursor = start
+    while True:
+        lookahead = cursor
+        while lookahead < len(text) and text[lookahead] in " \t":
+            lookahead += 1
+        if lookahead < len(text) and text[lookahead] == "[":
+            option_end = _read_balanced(text, lookahead, "[", "]")
+            option = text[lookahead + 1 : option_end - 1]
+            if "=" not in option and re.search(r"[A-Za-z]{2,}\s+[A-Za-z]", option):
+                return cursor
+            cursor = option_end
         elif lookahead < len(text) and text[lookahead] == "{":
             cursor = _read_balanced(text, lookahead)
         else:
@@ -345,7 +534,7 @@ def tokenize_latex(text: str) -> list[Token]:
             continue
         if text[index] == "$":
             delimiter = "$$" if text.startswith("$$", index) else "$"
-            end = text.find(delimiter, index + len(delimiter))
+            end = _find_unescaped(text, delimiter, index + len(delimiter))
             end = len(text) if end < 0 else end + len(delimiter)
             add("protected", text[index:end])
             index = end
@@ -354,13 +543,18 @@ def tokenize_latex(text: str) -> list[Token]:
         if text[index] == "\\":
             command, end = _read_command(text, index)
             command_name = command[1:] if command.startswith("\\") else command
-            if command_name in {"newcommand", "renewcommand", "providecommand", "def", "DeclareMathOperator"}:
+            if command_name in MACRO_DEFINITION_COMMANDS:
                 definition_end = _read_macro_definition(text, index, end)
                 add("protected", text[index:definition_end])
                 index = definition_end
                 continue
-            if command_name in CONFIG_COMMANDS:
-                arguments_end = _read_arguments(text, end)
+            if command_name in LEADING_ARGUMENT_COMMANDS:
+                arguments_end = _read_leading_arguments(text, end, LEADING_ARGUMENT_COMMANDS[command_name])
+                add("protected", text[index:arguments_end])
+                index = arguments_end
+                continue
+            if command_name in CONFIG_COMMANDS or _is_key_command(command_name):
+                arguments_end = _read_arguments(text, end + (1 if text.startswith("*", end) else 0))
                 add("protected", text[index:arguments_end])
                 index = arguments_end
                 continue
@@ -376,6 +570,10 @@ def tokenize_latex(text: str) -> list[Token]:
                         if full_end is not None:
                             add("protected", text[index:full_end])
                             index = full_end
+                    elif command_name == "begin":
+                        arguments_end = _read_environment_arguments(text, index)
+                        add("protected", text[index:arguments_end])
+                        index = arguments_end
                     continue
             if command_name == "href":
                 cursor = end
@@ -386,12 +584,8 @@ def tokenize_latex(text: str) -> list[Token]:
                 add("protected", text[index:cursor])
                 index = cursor
                 continue
-            if command_name in {"verb", "lstinline"}:
-                cursor = end + (1 if end < len(text) and text[end] == "*" else 0)
-                if cursor < len(text):
-                    delimiter = text[cursor]
-                    closing = text.find(delimiter, cursor + 1)
-                    cursor = len(text) if closing < 0 else closing + 1
+            if command_name in INLINE_CODE_COMMANDS:
+                cursor = _inline_code_end(text, command_name, end)
                 add("protected", text[index:cursor])
                 index = cursor
                 continue
@@ -584,9 +778,10 @@ def _translatable_text(text: str) -> str:
 
 def _marker_role(value: str) -> str:
     stripped = value.strip()
-    if re.match(r"\\(?:[cC]ref|[vV]ref|ref|eqref|autoref|pageref|fref)\b", stripped):
+    command = re.match(r"\\([A-Za-z]+)", stripped)
+    if command and _is_key_command(command.group(1)) and "cite" not in command.group(1).lower():
         return "cross-reference; reads like 'Figure/Section N' in the sentence"
-    if re.match(r"\\cite[a-z]*\b|\\nocite\b", stripped):
+    if command and "cite" in command.group(1).lower():
         return "citation; keep it attached to the claim it supports"
     if re.match(r"\\label\b", stripped):
         return "label; invisible"
@@ -794,6 +989,7 @@ def _is_retryable_translation_error(error: TranslationError) -> bool:
             "at capacity",
             "request timed out",
             "timeout",
+            "超时",
             "rate limit",
             "too many requests",
             "temporarily unavailable",
@@ -896,15 +1092,19 @@ def translate_latex(
 
     def translate_chunk(item: tuple[int, str, dict[str, str], str, str]):
         chunk_index, content, protected, source_hash, previous_failure = item
-        try:
-            return _translate_chunk(chunk_index, content, protected, source_hash, previous_failure)
-        except Exception as exc:
-            exc.chunk_failure = (chunk_index, source_hash, getattr(exc, "chunk_feedback", str(exc)))  # type: ignore[attr-defined]
-            raise
-
-    def _translate_chunk(chunk_index: int, content: str, protected: dict[str, str], source_hash: str, previous_failure: str):
         independent = hasattr(translator, "new_call")
         worker = translator.new_call() if independent else translator
+        try:
+            return _translate_chunk(worker, independent, chunk_index, content, protected, source_hash, previous_failure)
+        except Exception as exc:
+            exc.chunk_failure = (chunk_index, source_hash, getattr(exc, "chunk_feedback", str(exc)))  # type: ignore[attr-defined]
+            # Failed attempts were still billed; let the caller count them.
+            exc.chunk_usage = worker.total_usage if independent else None  # type: ignore[attr-defined]
+            raise
+
+    def _translate_chunk(
+        worker, independent: bool, chunk_index: int, content: str, protected: dict[str, str], source_hash: str, previous_failure: str
+    ):
         parts = split_sentences(content)
         sentences = {number: sentence for number, (sentence, _) in enumerate(parts, start=1)}
         todo = [number for number, sentence in sentences.items() if _needs_translation(sentence)]
@@ -975,6 +1175,9 @@ def translate_latex(
                     chunk_index, translated, entry, chunk_fallback, usage = future.result()
                 except Exception as exc:
                     first_error = first_error or exc
+                    failed_usage = getattr(exc, "chunk_usage", None)
+                    if failed_usage is not None:
+                        translator.total_usage = translator.total_usage.add(failed_usage)
                     failure = getattr(exc, "chunk_failure", None)
                     if failure is not None and chunk_cache is not None and isinstance(exc, ProtectedRegionError):
                         failed_index, failed_hash, failed_feedback = failure

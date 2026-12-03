@@ -452,3 +452,49 @@ def test_recheck_rebuilds_a_completed_job_and_repairs_quality_issues(tmp_path: P
     assert job.status == "completed", job.error
     assert job.quality_issues == []
     assert job.compile_repair_attempts == 1
+
+
+def test_failed_appendix_pass_keeps_main_pdf(tmp_path: Path, monkeypatch) -> None:
+    _install_harness(monkeypatch, tmp_path, _single_file_paper())
+    manager = JobManager(tmp_path / "jobs")
+    job = Job(id="job-appendix-fail", source="2401.12345", arxiv_id="2401.12345")
+    manager._jobs[job.id] = job
+    manager._run(job)
+    assert job.status == "completed", job.error
+    main_pdf = job.pdf_path
+
+    def broken_compile(*args, **kwargs):
+        raise RuntimeError("appendix compile failed")
+
+    monkeypatch.setattr(manager, "_compile_and_finish", broken_compile)
+    manager.translate_appendix(job.id)
+    deadline = time.time() + 10
+    while job.status in {"queued", "running"} and time.time() < deadline:
+        time.sleep(0.05)
+    assert job.status == "completed"
+    assert job.pdf_path == main_pdf and Path(main_pdf).is_file()
+    assert job.error.startswith("Appendix 翻译失败")
+    assert job.appendix_files == ["main.tex"]
+    assert job.translate_appendix is False
+
+
+def test_retry_keeps_repaired_main_text_of_appendix_file(tmp_path: Path, monkeypatch) -> None:
+    _install_harness(monkeypatch, tmp_path, _single_file_paper())
+    manager = JobManager(tmp_path / "jobs")
+    job = Job(id="job-keep-repair", source="2401.12345", arxiv_id="2401.12345")
+    manager._jobs[job.id] = job
+    manager._run(job)
+    assert job.status == "completed", job.error
+
+    main = tmp_path / "jobs" / job.id / "translated" / "main.tex"
+    main.write_text(main.read_text().replace("\\begin{document}", "\\newcommand{\\repairedmain}{1}\n\\begin{document}", 1))
+    manager._run(job, resume=True)
+    assert job.status == "completed", job.error
+    assert "\\repairedmain" in main.read_text()
+
+
+def test_latin1_sources_are_converted_not_corrupted(tmp_path: Path) -> None:
+    source = tmp_path / "intro.tex"
+    source.write_bytes("Café résumé % note\nend\n".encode("latin-1"))
+    JobManager._strip_comments_in_tree(tmp_path)
+    assert source.read_text(encoding="utf-8") == "Café résumé end\n"

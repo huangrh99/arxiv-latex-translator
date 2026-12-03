@@ -140,4 +140,6 @@ tailscale funnel --bg --https=8443 --set-path=/arxiv-translator http://127.0.0.1
 
 ## 保护规则
 
-数学公式、LaTeX 结构、引用、标签、URL、图片命令、宏定义、表格环境及表格单元格会被保护。图片文件和参考文献条目保持原文。caption 允许翻译。
+数学公式、LaTeX 结构、引用、标签、URL、图片命令、宏定义、表格环境及表格单元格会被保护。宏包与颜色等配置命令的参数、`\textcolor{red}` 这类命令的颜色或尺寸参数、环境的位置和宽度参数，以及 `Verbatim`、`filecontents` 等代码类环境也会被保护。图片文件和参考文献条目保持原文。caption 允许翻译。
+
+主文件优先按 arXiv 的 `00README` 确定，否则选择包含 `\begin{document}` 的非 `standalone` 文件。只翻译从主文件经 `\input`、`\include`、`\subfile`、`\import` 引用到的 `.tex` 文件；引用路径由宏拼接而无法解析时，翻译全部 `.tex` 文件。非 UTF-8 编码的源码会转换为 UTF-8。

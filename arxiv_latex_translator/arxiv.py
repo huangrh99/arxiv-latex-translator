@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gzip
 import io
 import os
 import re
@@ -10,6 +9,7 @@ import tarfile
 import threading
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -49,7 +49,7 @@ def parse_arxiv_input(value: str) -> ArxivIdentifier:
     return ArxivIdentifier(match.group("id"))
 
 
-# arXiv asks automated clients for at most one export.arxiv.org request every 3 seconds.
+# arXiv asks automated clients for at most one request every 3 seconds.
 _REQUEST_INTERVAL_SECONDS = 3.0
 _RATE_LIMIT_RETRIES = 3
 _request_lock = threading.Lock()
@@ -69,7 +69,7 @@ def _wait_for_request_slot() -> None:
 
 
 def _open_arxiv(request: Request, opener: Callable[..., object], timeout: float):
-    """Open an export.arxiv.org request, spacing requests and retrying 429/503 responses."""
+    """Open an arXiv request, spacing requests and retrying 429/503 responses."""
 
     for attempt in range(_RATE_LIMIT_RETRIES + 1):
         _wait_for_request_slot()
@@ -84,6 +84,28 @@ def _open_arxiv(request: Request, opener: Callable[..., object], timeout: float)
     raise AssertionError("unreachable")
 
 
+_DOWNLOAD_ATTEMPTS = 3
+
+
+def _stream_to_file(response, destination: Path, max_bytes: int) -> tuple[int, int | None]:
+    """Write a response body to disk; return the bytes written and the declared Content-Length."""
+
+    with response:
+        headers = getattr(response, "headers", None)
+        declared = headers.get("Content-Length") if headers is not None else None
+        total = 0
+        with destination.open("wb") as stream:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise RuntimeError(f"arXiv 源码超过大小限制（{max_bytes} 字节）")
+                stream.write(chunk)
+    return total, int(declared) if declared and str(declared).isdigit() else None
+
+
 def download_source(
     identifier: ArxivIdentifier,
     destination: Path,
@@ -96,28 +118,27 @@ def download_source(
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     max_bytes = int(os.environ.get("ARXIV_MAX_DOWNLOAD_BYTES", str(200 * 1024 * 1024)))
-    url = f"https://export.arxiv.org/src/{identifier.url_id}"
+    url = f"https://arxiv.org/src/{identifier.url_id}"
     request = Request(url, headers={"User-Agent": user_agent})
-    try:
-        with _open_arxiv(request, opener, timeout) as response:
-            total = 0
-            with destination.open("wb") as stream:
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise RuntimeError(f"arXiv 源码超过大小限制（{max_bytes} 字节）")
-                    stream.write(chunk)
-    except RuntimeError:
-        raise
-    except HTTPError as exc:
-        if exc.code in (429, 503):
-            raise RuntimeError(f"arXiv 限流，重试 {_RATE_LIMIT_RETRIES} 次后仍失败，请稍后点击「复用源码重试」") from exc
-        raise RuntimeError(f"下载 arXiv 源码失败：{exc}") from exc
-    except Exception as exc:
-        raise RuntimeError(f"下载 arXiv 源码失败：{exc}") from exc
+    for attempt in range(_DOWNLOAD_ATTEMPTS):
+        try:
+            total, expected = _stream_to_file(_open_arxiv(request, opener, timeout), destination, max_bytes)
+        except RuntimeError:
+            raise
+        except HTTPError as exc:
+            if exc.code == 404:
+                raise RuntimeError("arXiv 没有提供这篇论文的 LaTeX 源码（可能只提交了 PDF），无法翻译") from exc
+            if exc.code in (429, 503):
+                raise RuntimeError(f"arXiv 限流，重试 {_RATE_LIMIT_RETRIES} 次后仍失败，请稍后点击「复用源码重试」") from exc
+            raise RuntimeError(f"下载 arXiv 源码失败：{exc}") from exc
+        except Exception as exc:
+            if attempt + 1 < _DOWNLOAD_ATTEMPTS:
+                continue
+            raise RuntimeError(f"下载 arXiv 源码失败：{exc}") from exc
+        if expected is None or total == expected:
+            break
+        if attempt + 1 == _DOWNLOAD_ATTEMPTS:
+            raise RuntimeError(f"arXiv 源码下载不完整（{total}/{expected} 字节），已重试 {_DOWNLOAD_ATTEMPTS} 次，请稍后点击「复用源码重试」")
     if total == 0:
         raise RuntimeError("arXiv 源码下载结果为空")
     return destination
@@ -214,21 +235,20 @@ def extract_source(archive_path: Path, destination: Path) -> Path:
     elif zipfile.is_zipfile(archive_path):
         _extract_zip(data, destination, max_extracted_bytes)
     else:
-        try:
-            decompressor = gzip.GzipFile(fileobj=io.BytesIO(data))
-            parts: list[bytes] = []
-            total = 0
-            while True:
-                chunk = decompressor.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_extracted_bytes:
-                    raise RuntimeError("压缩后的源码超过大小限制")
-                parts.append(chunk)
-            decompressed = b"".join(parts)
-        except OSError:
+        if data[:2] == b"\x1f\x8b":
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                decompressed = decompressor.decompress(data, max_extracted_bytes + 1)
+            except zlib.error as exc:
+                raise RuntimeError("arXiv 源码归档已损坏，请点击「复用源码重试」重新下载") from exc
+            if len(decompressed) > max_extracted_bytes or decompressor.unconsumed_tail:
+                raise RuntimeError("压缩后的源码超过大小限制")
+            if not decompressor.eof:
+                raise RuntimeError("arXiv 源码归档不完整，请点击「复用源码重试」重新下载")
+        else:
             decompressed = data
+        if decompressed.startswith(b"%PDF"):
+            raise RuntimeError("arXiv 只提供了这篇论文的 PDF，没有 LaTeX 源码，无法翻译")
         if decompressed != data and tarfile.is_tarfile(io.BytesIO(decompressed)):
             _extract_tar(decompressed, destination, max_extracted_bytes)
         else:
@@ -239,17 +259,96 @@ def extract_source(archive_path: Path, destination: Path) -> Path:
     return destination
 
 
+def _read_tex(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _without_comments(text: str) -> str:
+    return re.sub(r"(?<!\\)%.*", "", text)
+
+
+def _readme_toplevel(root: Path) -> Path | None:
+    """Return the toplevel file named in arXiv's 00README.json or 00README.XXX, if any."""
+
+    import json
+
+    readme_json = root / "00README.json"
+    if readme_json.is_file():
+        try:
+            for source in json.loads(readme_json.read_text(encoding="utf-8")).get("sources", []):
+                if source.get("usage") == "toplevel" and (root / source.get("filename", "")).is_file():
+                    return root / source["filename"]
+        except (OSError, ValueError, AttributeError):
+            pass
+    readme = root / "00README.XXX"
+    if readme.is_file():
+        for line in _read_tex(readme).splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "toplevel" and (root / parts[0]).is_file():
+                return root / parts[0]
+    return None
+
+
 def find_main_tex(root: Path) -> Path:
-    """Find the most likely document root in an extracted source tree."""
+    """Find the document root: arXiv's 00README hint, else the most likely full (non-standalone) document."""
 
     tex_files = sorted(root.rglob("*.tex"))
     if not tex_files:
         raise RuntimeError("源码归档中没有找到 .tex 文件")
+    hinted = _readme_toplevel(root)
+    if hinted is not None and hinted.suffix == ".tex":
+        return hinted
+    documents = []
     for path in tex_files:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        if re.search(r"\\documentclass(?:\[[^]]*\])?\s*\{", text):
-            return path
+        text = _without_comments(_read_tex(path))
+        declaration = re.search(r"\\documentclass\s*(?:\[[^]]*\])?\s*\{([^}]*)\}", text)
+        if declaration and "\\begin{document}" in text:
+            documents.append((declaration.group(1).strip() == "standalone", path, len(text)))
+    if documents:
+        preferred = {"main", "ms", "paper", "article", "manuscript"}
+        documents.sort(key=lambda item: (item[0], item[1].stem.lower() not in preferred, -item[2]))
+        return documents[0][1]
     return max(tex_files, key=lambda path: path.stat().st_size)
+
+
+_INCLUDE_RE = re.compile(
+    r"\\(?P<kind>input|include|subfile|import\*?|subimport\*?|includefrom|subincludefrom)"
+    r"\s*(?:\{(?P<dir>[^{}]*)\}\s*)?\{(?P<name>[^{}]*)\}"
+    r"|\\input\s+(?P<bare>[^\s{}\\]+)"
+)
+
+
+def included_tex_files(root_file: Path, base_dir: Path) -> list[Path] | None:
+    """Return the .tex files reachable from ``root_file`` through \\input-like commands.
+
+    Returns None when an inclusion path is built from macros and cannot be resolved,
+    so callers can fall back to processing every file.
+    """
+
+    seen: list[Path] = []
+    pending = [root_file.resolve()]
+    base = base_dir.resolve()
+    while pending:
+        current = pending.pop()
+        if current in seen or not current.is_file():
+            continue
+        seen.append(current)
+        for match in _INCLUDE_RE.finditer(_without_comments(_read_tex(current))):
+            kind = match.group("kind") or "input"
+            name = (match.group("name") if match.group("name") is not None else match.group("bare")).strip()
+            directory = (match.group("dir") or "").strip() if kind.startswith(("import", "subimport", "includefrom", "subincludefrom")) else ""
+            if kind in {"input", "include", "subfile"} and match.group("dir") is not None:
+                # \\input{a}{b} is not a two-argument form; the first group was the file name.
+                name, directory = match.group("dir").strip(), ""
+            if not name or "\\" in name or "#" in name or "\\" in directory:
+                return None
+            anchor = current.parent if kind.startswith(("subimport", "subincludefrom")) else base
+            candidate = (anchor / directory / name).resolve()
+            if candidate.suffix != ".tex":
+                candidate = candidate.with_name(candidate.name + ".tex")
+            if base in candidate.parents and candidate.is_file():
+                pending.append(candidate)
+    return seen

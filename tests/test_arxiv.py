@@ -151,3 +151,123 @@ def test_download_gives_up_after_repeated_rate_limits(tmp_path: Path, monkeypatc
 
     with pytest.raises(RuntimeError, match="限流"):
         download_source(parse_arxiv_input("2610.30949"), tmp_path / "src.tar", opener=opener)
+
+
+class _SizedBody(_Body):
+    def __init__(self, data: bytes, declared: int) -> None:
+        super().__init__(data)
+        self.headers = {"Content-Length": str(declared)}
+
+
+def test_truncated_download_is_retried(tmp_path: Path, monkeypatch) -> None:
+    from arxiv_latex_translator.arxiv import download_source
+
+    _fake_clock(monkeypatch)
+    attempts = []
+
+    def opener(request, timeout):
+        attempts.append(1)
+        return _SizedBody(b"partial" if len(attempts) == 1 else b"complete-archive", 16)
+
+    target = download_source(parse_arxiv_input("1906.00446"), tmp_path / "src.tar", opener=opener)
+    assert target.read_bytes() == b"complete-archive"
+    assert len(attempts) == 2
+
+
+def test_download_fails_when_always_truncated(tmp_path: Path, monkeypatch) -> None:
+    from arxiv_latex_translator.arxiv import download_source
+
+    _fake_clock(monkeypatch)
+
+    def opener(request, timeout):
+        return _SizedBody(b"partial", 16)
+
+    with pytest.raises(RuntimeError, match="不完整"):
+        download_source(parse_arxiv_input("1906.00446"), tmp_path / "src.tar", opener=opener)
+
+
+def _write_tree(root: Path, files: dict[str, str]) -> None:
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def test_find_main_tex_skips_standalone_figures(tmp_path: Path) -> None:
+    _write_tree(
+        tmp_path,
+        {
+            "figures/arch.tex": "\\documentclass{standalone}\n\\begin{document}\\begin{tikzpicture}\\end{tikzpicture}\\end{document}",
+            "main.tex": "\\documentclass{article}\n\\begin{document}\nHello\n\\end{document}",
+        },
+    )
+    assert find_main_tex(tmp_path).name == "main.tex"
+
+
+def test_find_main_tex_honors_arxiv_readme(tmp_path: Path) -> None:
+    _write_tree(
+        tmp_path,
+        {
+            "a_main.tex": "\\documentclass{article}\n\\begin{document}\nDraft\n\\end{document}",
+            "paper_final.tex": "\\documentclass{article}\n\\begin{document}\nFinal\n\\end{document}",
+            "00README.json": '{"spec_version": 1, "sources": [{"filename": "paper_final.tex", "usage": "toplevel"}]}',
+        },
+    )
+    assert find_main_tex(tmp_path).name == "paper_final.tex"
+
+
+def test_included_tex_files_follows_inputs(tmp_path: Path) -> None:
+    from arxiv_latex_translator.arxiv import included_tex_files
+
+    _write_tree(
+        tmp_path,
+        {
+            "main.tex": "\\documentclass{article}\n\\input{sections/intro}\n\\begin{document}\n\\include{sections/method.tex}\n\\import{appendix/}{proofs}\n% \\input{old}\n\\end{document}",
+            "sections/intro.tex": "Intro \\input sections/detail\n",
+            "sections/detail.tex": "Detail",
+            "sections/method.tex": "Method",
+            "appendix/proofs.tex": "Proofs",
+            "old.tex": "Old draft",
+            "response_letter.tex": "Dear reviewers",
+        },
+    )
+    names = sorted(str(path.relative_to(tmp_path)) for path in included_tex_files(tmp_path / "main.tex", tmp_path))
+    assert names == ["appendix/proofs.tex", "main.tex", "sections/detail.tex", "sections/intro.tex", "sections/method.tex"]
+
+
+def test_included_tex_files_gives_up_on_macro_paths(tmp_path: Path) -> None:
+    from arxiv_latex_translator.arxiv import included_tex_files
+
+    _write_tree(tmp_path, {"main.tex": "\\begin{document}\\input{\\secdir/intro}\\end{document}", "s/intro.tex": "x"})
+    assert included_tex_files(tmp_path / "main.tex", tmp_path) is None
+
+
+def test_missing_source_gives_clear_message(tmp_path: Path, monkeypatch) -> None:
+    from urllib.error import HTTPError
+
+    from arxiv_latex_translator.arxiv import download_source
+
+    _fake_clock(monkeypatch)
+
+    def opener(request, timeout):
+        raise HTTPError(request.full_url, 404, "Not Found", None, None)
+
+    with pytest.raises(RuntimeError, match="没有提供.*LaTeX 源码"):
+        download_source(parse_arxiv_input("2310.03739"), tmp_path / "src", opener=opener)
+
+
+def test_pdf_only_submission_gives_clear_message(tmp_path: Path) -> None:
+    archive = tmp_path / "source.archive"
+    archive.write_bytes(b"%PDF-1.5\n...")
+    with pytest.raises(RuntimeError, match="只提供了.*PDF"):
+        extract_source(archive, tmp_path / "out")
+
+
+def test_truncated_gzip_gives_clear_message(tmp_path: Path) -> None:
+    import gzip
+    import os
+
+    archive = tmp_path / "source.archive"
+    archive.write_bytes(gzip.compress(os.urandom(20000))[:5000])
+    with pytest.raises(RuntimeError, match="不完整"):
+        extract_source(archive, tmp_path / "out")

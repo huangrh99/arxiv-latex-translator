@@ -406,3 +406,149 @@ def test_prose_after_configuration_command_stays_translatable() -> None:
         token.value for token in tokenize_latex("\\setlength{\\parskip}{2pt} We propose a new method.\n") if token.kind == "translatable"
     )
     assert "We propose a new method." in translatable
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "\\labelcref{eq:vb_original}",
+        "\\nameref{sec:related_work}",
+        "\\cpageref{fig:main_result}",
+        "\\crefrange{eq:a_1}{eq:a_2}",
+        "\\subref{fig:sub_a}",
+        "\\citealp{ho_2020}",
+        "\\citep*[see][p.~3]{song_2021}",
+        "\\Citet{rombach_2022}",
+        "\\textcite{kingma_2014}",
+        "\\parencite{vaswani_2017}",
+    ],
+)
+def test_reference_and_citation_keys_are_protected(command: str) -> None:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    text = f"As shown in {command}, the method works.\n"
+    translatable = "".join(token.value for token in tokenize_latex(text) if token.kind == "translatable")
+    assert "_" not in translatable and ":" not in translatable
+    assert "the method works." in translatable
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "\\begin{algorithm}[tb]",
+        "\\begin{figure}[!htbp]",
+        "\\begin{subfigure}[b]{0.48\\linewidth}",
+        "\\begin{wrapfigure}{r}{0.4\\textwidth}",
+        "\\begin{minipage}{.5\\textwidth}",
+        "\\begin{tcolorbox}[colback=white, title=Box]",
+    ],
+)
+def test_environment_arguments_are_protected(opening: str) -> None:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    text = f"{opening}\nThe model is trained end to end.\n"
+    translatable = "".join(token.value for token in tokenize_latex(text) if token.kind == "translatable")
+    assert translatable.strip() == "The model is trained end to end."
+
+
+def test_theorem_title_option_stays_translatable() -> None:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    text = "\\begin{theorem}[Main result]\nThe bound holds.\n"
+    translatable = "".join(token.value for token in tokenize_latex(text) if token.kind == "translatable")
+    assert "Main result" in translatable
+
+
+def _translatable(text: str) -> str:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    return "".join(token.value for token in tokenize_latex(text) if token.kind == "translatable")
+
+
+@pytest.mark.parametrize(
+    ("source", "kept_prose", "hidden"),
+    [
+        ("\\textcolor{red}{Key idea} of the method.\n", "Key idea", "red"),
+        ("\\colorbox{yellow}{Note} that it works.\n", "Note", "yellow"),
+        ("{\\mathversion{bold} Bold result} holds.\n", "Bold result", "bold"),
+        ("\\resizebox{\\linewidth}{!}{Wide content} is shown.\n", "Wide content", "!"),
+        ("\\multicolumn{2}{c}{Total score} row.\n", "Total score", "{c}"),
+        ("\\vspace{-2mm}We then evaluate the model.\n", "We then evaluate the model.", "mm"),
+    ],
+)
+def test_leading_name_and_size_arguments_are_protected(source: str, kept_prose: str, hidden: str) -> None:
+    translatable = _translatable(source)
+    assert kept_prose in translatable
+    assert hidden not in translatable
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "\\begin{Verbatim}\ndef compute_loss(x_hat, y):  # mean error\n\\end{Verbatim}\n",
+        "\\begin{BVerbatim}\nrun --flag value_a\n\\end{BVerbatim}\n",
+        "\\begin{filecontents}{refs.bib}\n@article{a_b, title={Some Title}}\n\\end{filecontents}\n",
+        "\\newcommandx{\\todoA}[2][1=]{\\todo[#1]{Fix this text}}\n",
+        "\\newenvironment{proofsketch}{\\paragraph{Sketch}}{\\hfill}\n",
+        "\\newtheorem{theorem}{Theorem}[section]\n\\theoremstyle{definition}\n\\crefname{theorem}{Theorem}{Theorems}\n",
+    ],
+)
+def test_code_and_definition_blocks_are_protected(block: str) -> None:
+    assert not _translatable(block).strip()
+
+
+def test_inline_code_with_brace_delimiter_ends_at_closing_brace() -> None:
+    translatable = _translatable("We call \\lstinline{fit()} first. Then the model converges \\cite{a}.\n")
+    assert "first. Then the model converges" in translatable
+    assert "fit()" not in translatable
+    translatable = _translatable("Use \\mintinline{python}{x_hat = f(x)} in code. It returns a tensor.\n")
+    assert "It returns a tensor." in translatable
+    assert "x_hat" not in translatable
+
+
+def test_failed_chunk_attempts_are_still_counted() -> None:
+    from arxiv_latex_translator.latex import ProtectedRegionError, translate_latex
+    from arxiv_latex_translator.translator import TokenUsage
+
+    class Worker:
+        def __init__(self) -> None:
+            self.total_usage = TokenUsage()
+
+        def translate(self, prompt, *, cwd=None):
+            self.total_usage = self.total_usage.add(TokenUsage(input_tokens=100, output_tokens=5))
+            return "no sentence tags"
+
+        def new_call(self):
+            return Worker()
+
+    translator = Worker()
+    with pytest.raises(ProtectedRegionError):
+        translate_latex("We propose a simple method that works well in practice.\n", translator, max_chars=1000, max_parallel=1)
+    assert translator.total_usage.input_tokens == 300
+
+
+def test_codex_timeout_is_retryable() -> None:
+    from arxiv_latex_translator.latex import _is_retryable_translation_error
+    from arxiv_latex_translator.translator import TranslationError
+
+    assert _is_retryable_translation_error(TranslationError("Codex CLI 超时（600 秒）"))
+
+
+def test_escaped_dollar_inside_math_does_not_end_it() -> None:
+    translatable = _translatable("It costs $\\$5$ per run. We report the mean.\n")
+    assert "per run. We report the mean." in translatable
+
+
+def test_comment_after_line_break_is_stripped() -> None:
+    from arxiv_latex_translator.latex import strip_latex_comments
+
+    assert strip_latex_comments("First line\\\\% hidden note\nSecond\n") == "First line\\\\Second\n"
+
+
+def test_comments_are_removed_like_tex_does() -> None:
+    from arxiv_latex_translator.latex import strip_latex_comments
+
+    # A full-line comment must not leave a blank line behind: that would be a paragraph break.
+    assert strip_latex_comments("\\caption{First part\n% dropped\nsecond part}\n") == "\\caption{First part\nsecond part}\n"
+    # % also eats the newline and the next line's indentation.
+    assert strip_latex_comments("\\newcommand{\\x}{a}%\n    \\x and 50\\% more\n") == "\\newcommand{\\x}{a}\\x and 50\\% more\n"

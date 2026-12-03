@@ -16,7 +16,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .arxiv import fetch_title, ArxivIdentifier, download_source, extract_source, find_main_tex, parse_arxiv_input
+from .arxiv import (
+    ArxivIdentifier,
+    download_source,
+    extract_source,
+    fetch_title,
+    find_main_tex,
+    included_tex_files,
+    parse_arxiv_input,
+)
 from .compiler import compile_latex
 from .build_check import inspect_build
 from .latex import ProtectedRegionError, _read_balanced, looks_untranslated, strip_latex_comments, tokenize_latex, translate_latex
@@ -425,8 +433,6 @@ class JobManager:
             job.progress = 70
             job.message = "准备翻译 Appendix"
             job.error = None
-            job.pdf_path = None
-            job.source_path = None
             job.translate_appendix = True
             self._persist(job)
             thread = threading.Thread(target=self._run_with_limit, args=(job, True), daemon=True)
@@ -776,7 +782,14 @@ Latest compiler log:
             chunk_parallel = int(os.environ.get("CODEX_MAX_PARALLEL_CHUNKS", "3"))
             if chunk_parallel <= 0:
                 raise ValueError("CODEX_MAX_PARALLEL_CHUNKS 必须大于 0")
-            tex_files = sorted(translated_dir.rglob("*.tex"))
+            reachable = included_tex_files(root, extracted_dir)
+            if reachable is None:
+                tex_files = sorted(translated_dir.rglob("*.tex"))
+            else:
+                tex_files = sorted(translated_dir / path.relative_to(extracted_dir.resolve()) for path in reachable)
+                skipped = len(list(translated_dir.rglob("*.tex"))) - len(tex_files)
+                if skipped:
+                    self._log(log_path, f"skipping {skipped} .tex file(s) not included from the main file")
             total = max(len(tex_files), 1)
             translated_files = set(job.translated_files)
             appendix_files = set(job.appendix_files)
@@ -818,6 +831,9 @@ Latest compiler log:
                     if not looks_untranslated(original, translated_existing):
                         continue
                     translated_files.remove(relative_name)
+                if f"{relative_name}::main" in translated_files and not job.translate_appendix:
+                    # The main text before \\appendix is done; keep the work-tree copy, which may hold compile repairs.
+                    continue
                 if "tables" in {part.casefold() for part in Path(relative_name).parts}:
                     translated, table_chunks, table_characters = self._translate_table_captions(
                         original,
@@ -915,6 +931,8 @@ Latest compiler log:
                 tex_file.write_text(translated, encoding="utf-8")
                 if not marker or job.translate_appendix:
                     translated_files.add(relative_name)
+                else:
+                    translated_files.add(f"{relative_name}::main")
                 total_chunks += stats.chunks
                 total_characters += stats.characters
                 total_fallbacks += stats.fallbacks
@@ -961,6 +979,19 @@ Latest compiler log:
                 status = "disconnected" if self._is_codex_auth_error(detail) else "error"
                 message = "Codex CLI 认证失效，请重新登录" if status == "disconnected" else detail[-500:]
                 self._set_codex_status(status, message)
+            if job.translate_appendix and job.pdf_path and Path(job.pdf_path).is_file():
+                # The main-text PDF from the previous pass is still valid; keep it usable.
+                self._update(
+                    job,
+                    status="completed",
+                    phase="completed",
+                    progress=100,
+                    message="Appendix 翻译失败，主文 PDF 仍可使用",
+                    error=f"Appendix 翻译失败：{exc}",
+                    translate_appendix=False,
+                    log_path=str(log_path),
+                )
+                return
             self._update(job, status="failed", phase="failed", message="任务失败", error=str(exc), log_path=str(log_path))
 
     def _compile_and_finish(self, job: Job, translated_root: Path, *, fallbacks: int = 0) -> None:
@@ -1077,8 +1108,18 @@ Latest compiler log:
     @staticmethod
     def _strip_comments_in_tree(root: Path) -> None:
         for tex_file in root.rglob("*.tex"):
-            source = tex_file.read_text(encoding="utf-8", errors="replace")
+            data = tex_file.read_bytes()
+            converted = False
+            try:
+                source = data.decode("utf-8")
+            except UnicodeDecodeError:
+                # Older arXiv sources are often Latin-1/cp1252; XeLaTeX needs UTF-8, so convert once here.
+                try:
+                    source = data.decode("cp1252")
+                except UnicodeDecodeError:
+                    source = data.decode("latin-1")
+                converted = True
             cleaned = strip_latex_comments(source)
-            if cleaned != source:
+            if cleaned != source or converted:
                 tex_file.write_text(cleaned, encoding="utf-8")
 
