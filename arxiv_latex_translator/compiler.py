@@ -90,10 +90,15 @@ def _use_prebuilt_bibliography(root: Path, text: str) -> str:
 def _prepare_for_xelatex(root: Path) -> None:
     """Adjust pdfTeX-specific source so it compiles with XeLaTeX or Tectonic."""
 
-    for path in [root, *sorted(candidate for candidate in root.parent.rglob("*.tex") if candidate != root)]:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        updated = _use_prebuilt_bibliography(root, _drop_driver_options(text))
-        updated = _PDFTEX_SETTING_RE.sub("", updated)
+    # The paper's own classes and packages can set \pdfoutput or load hyperref with [pdftex] too.
+    others = (candidate for pattern in ("*.tex", "*.cls", "*.sty") for candidate in root.parent.rglob(pattern))
+    for path in [root, *sorted(candidate for candidate in others if candidate != root)]:
+        # .tex files are already UTF-8; latin-1 round-trips the bytes of shipped .cls/.sty exactly.
+        encoding = "utf-8" if path.suffix == ".tex" else "latin-1"
+        text = path.read_text(encoding=encoding, errors="replace")
+        updated = _PDFTEX_SETTING_RE.sub("", _drop_driver_options(text))
+        if path.suffix == ".tex":
+            updated = _use_prebuilt_bibliography(root, updated)
         if path == root and _MICROTYPE_HOOK not in updated:
             match = re.search(r"\\documentclass\b", updated)
             if match:
@@ -101,7 +106,7 @@ def _prepare_for_xelatex(root: Path) -> None:
                 # \\documentclass; its letterspacing and \\DisableLigatures only work with pdfTeX.
                 updated = updated[: match.start()] + _MICROTYPE_HOOK + updated[match.start() :]
         if updated != text:
-            path.write_text(updated, encoding="utf-8")
+            path.write_text(updated, encoding=encoding)
 
 
 def _ensure_cjk_support(root: Path) -> bool:

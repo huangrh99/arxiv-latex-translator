@@ -170,3 +170,16 @@ def test_class_loaded_microtype_with_disable_ligatures_compiles(monkeypatch, tmp
     root.write_text("\\pdfoutput=1\n\\documentclass{paperclass}\n\\usepackage{hyperref}\n\\begin{document}\n中文\n\\end{document}\n", encoding="utf-8")
     result = compile_latex(root, tmp_path / "artifacts")
     assert result.returncode == 0, result.stdout[-1500:]
+
+
+def test_pdftex_settings_in_shipped_class_are_removed_without_touching_other_bytes(tmp_path):
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "paper.tex"
+    root.write_text("\\documentclass{seed}\n\\begin{document}\nx\n\\end{document}\n")
+    cls = tmp_path / "seed.cls"
+    cls.write_bytes(b"% caf\xe9\n\\pdfoutput=1\n\\RequirePackage[pdftex]{hyperref}\n")
+
+    _prepare_for_xelatex(root)
+
+    assert cls.read_bytes() == b"% caf\xe9\n\\RequirePackage{hyperref}\n"

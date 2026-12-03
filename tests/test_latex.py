@@ -635,3 +635,28 @@ def test_label_like_arguments_of_custom_macros_are_protected() -> None:
     translatable = _translatable("\\apptocentry{More Results}{app:cl_results}\n\\mybox{Note: this matters}\n")
     assert "app:cl_results" not in translatable and "cl_results" not in translatable
     assert "More Results" in translatable and "Note: this matters" in translatable
+
+
+def test_table_with_commented_out_begin_stays_protected():
+    text = (
+        "\\begin{tabular} {p{1.5cm}|p{11.7cm}}\n"
+        "% \\begin{tabular}{l|l|l}\n"
+        "Cell & Other cell \\\\\n"
+        "\\end{tabular}\nAfter the table."
+    )
+    tokens = tokenize_latex(text)
+    protected = "".join(token.value for token in tokens if token.kind == "protected")
+    assert "\\end{tabular}" in protected and "p{1.5cm}|p{11.7cm}" in protected
+
+
+def test_unclosed_environment_still_protects_its_column_spec():
+    tokens = tokenize_latex("\\begin{tabular} {p{1.5cm}|p{2cm}}\nCell text")
+    protected = "".join(token.value for token in tokens if token.kind == "protected")
+    assert "{p{1.5cm}|p{2cm}}" in protected
+
+
+def test_fancyhdr_position_codes_are_protected_but_content_is_not():
+    tokens = tokenize_latex("\\fancyhead[L,C]{Running title of paper}")
+    protected = "".join(token.value for token in tokens if token.kind == "protected")
+    translatable = "".join(token.value for token in tokens if token.kind == "translatable")
+    assert "[L,C]" in protected and "Running title of paper" in translatable

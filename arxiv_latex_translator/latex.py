@@ -226,6 +226,10 @@ LEADING_ARGUMENT_COMMANDS = {
     "captionof": 1,
     "sethlcolor": 1,
     "addcontentsline": 2,
+    # fancyhdr: the optional argument is a position code (L,C,R,E,O); the content stays translatable.
+    "fancyhead": 0,
+    "fancyfoot": 0,
+    "fancyhf": 0,
 }
 
 MACRO_DEFINITION_COMMANDS = {
@@ -451,6 +455,9 @@ def _environment_end(text: str, start: int, environment: str) -> int | None:
     pattern = re.compile(r"\\(begin|end)\{" + re.escape(environment) + r"\}")
     depth = 1
     for match in pattern.finditer(text, start):
+        line = text[text.rfind("\n", 0, match.start()) + 1 : match.start()]
+        if _find_unescaped(line, "%", 0) >= 0:
+            continue  # a commented-out \begin or \end does not change the nesting
         if match.group(1) == "begin":
             depth += 1
         else:
@@ -604,6 +611,10 @@ def tokenize_latex(text: str) -> list[Token]:
                         if full_end is not None:
                             add("protected", text[index:full_end])
                             index = full_end
+                        else:
+                            arguments_end = _read_environment_arguments(text, index)
+                            add("protected", text[index:arguments_end])
+                            index = arguments_end
                     elif command_name == "begin":
                         arguments_end = _read_environment_arguments(text, index)
                         add("protected", text[index:arguments_end])
