@@ -111,7 +111,7 @@ class JobManager:
         self._load_jobs()
 
     def start_title_backfill(self) -> None:
-        """Fill in missing paper titles in the background, one arXiv API request every 3 seconds."""
+        """Fill in missing paper titles in the background; arxiv.py spaces the API requests."""
 
         def backfill() -> None:
             with self._lock:
@@ -126,7 +126,6 @@ class JobManager:
                     titles[identifier.base_id] = fetch_title(
                         identifier, user_agent=os.environ.get("ARXIV_USER_AGENT", "arxiv-latex-translator/0.1")
                     )
-                    time.sleep(3)
                 if titles[identifier.base_id] and not job.title:
                     with self._lock:
                         job.title = titles[identifier.base_id]

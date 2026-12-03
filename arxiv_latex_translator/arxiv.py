@@ -7,10 +7,13 @@ import io
 import os
 import re
 import tarfile
+import threading
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -46,6 +49,41 @@ def parse_arxiv_input(value: str) -> ArxivIdentifier:
     return ArxivIdentifier(match.group("id"))
 
 
+# arXiv asks automated clients for at most one export.arxiv.org request every 3 seconds.
+_REQUEST_INTERVAL_SECONDS = 3.0
+_RATE_LIMIT_RETRIES = 3
+_request_lock = threading.Lock()
+_last_request_at: float | None = None
+_monotonic = time.monotonic
+_sleep = time.sleep
+
+
+def _wait_for_request_slot() -> None:
+    global _last_request_at
+    with _request_lock:
+        if _last_request_at is not None:
+            remaining = _last_request_at + _REQUEST_INTERVAL_SECONDS - _monotonic()
+            if remaining > 0:
+                _sleep(remaining)
+        _last_request_at = _monotonic()
+
+
+def _open_arxiv(request: Request, opener: Callable[..., object], timeout: float):
+    """Open an export.arxiv.org request, spacing requests and retrying 429/503 responses."""
+
+    for attempt in range(_RATE_LIMIT_RETRIES + 1):
+        _wait_for_request_slot()
+        try:
+            return opener(request, timeout=timeout)
+        except HTTPError as exc:
+            if exc.code not in (429, 503) or attempt == _RATE_LIMIT_RETRIES:
+                raise
+            retry_after = exc.headers.get("Retry-After", "") if exc.headers else ""
+            delay = float(retry_after) if retry_after.isdigit() else 10.0 * 2**attempt
+            _sleep(min(delay, 120.0))
+    raise AssertionError("unreachable")
+
+
 def download_source(
     identifier: ArxivIdentifier,
     destination: Path,
@@ -58,10 +96,10 @@ def download_source(
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     max_bytes = int(os.environ.get("ARXIV_MAX_DOWNLOAD_BYTES", str(200 * 1024 * 1024)))
-    url = f"https://export.arxiv.org/e-print/{identifier.url_id}"
+    url = f"https://export.arxiv.org/src/{identifier.url_id}"
     request = Request(url, headers={"User-Agent": user_agent})
     try:
-        with opener(request, timeout=timeout) as response:
+        with _open_arxiv(request, opener, timeout) as response:
             total = 0
             with destination.open("wb") as stream:
                 while True:
@@ -74,6 +112,10 @@ def download_source(
                     stream.write(chunk)
     except RuntimeError:
         raise
+    except HTTPError as exc:
+        if exc.code in (429, 503):
+            raise RuntimeError(f"arXiv 限流，重试 {_RATE_LIMIT_RETRIES} 次后仍失败，请稍后点击「复用源码重试」") from exc
+        raise RuntimeError(f"下载 arXiv 源码失败：{exc}") from exc
     except Exception as exc:
         raise RuntimeError(f"下载 arXiv 源码失败：{exc}") from exc
     if total == 0:
@@ -95,7 +137,7 @@ def fetch_title(
 
     url = f"https://export.arxiv.org/api/query?id_list={quote(identifier.base_id)}"
     try:
-        with opener(Request(url, headers={"User-Agent": user_agent}), timeout=timeout) as response:
+        with _open_arxiv(Request(url, headers={"User-Agent": user_agent}), opener, timeout) as response:
             root = ElementTree.fromstring(response.read())
     except (OSError, ValueError, ElementTree.ParseError):
         return ""
