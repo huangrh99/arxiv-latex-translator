@@ -526,6 +526,10 @@ def _read_environment_arguments(text: str, start: int) -> int:
 _DIMENSION_RE = re.compile(
     r"\s*[-+]?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|em|ex|mm|cm|in|bp|pc|sp|mu|px|fill?|\\[A-Za-z]+)?\s*"
 )
+_LENGTH = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:pt|em|ex|mm|cm|in|bp|pc|sp|mu|px|true[a-z]{2}|fil{1,3})(?![A-Za-z])"
+# A number glued to its unit right after a command, with optional = and plus/minus stretch.
+_BARE_DIMENSION_RE = re.compile(rf"[ \t]*=?[ \t]*{_LENGTH}(?:[ \t]+(?:plus|minus)[ \t]+{_LENGTH})*")
+_LABEL_KEY_RE = re.compile(r"\s*[A-Za-z]{1,12}:[A-Za-z0-9_:.\-/]+\s*")
 # Bare URLs in prose; trailing sentence punctuation stays outside.
 _URL_RE = re.compile(r"(?:https?://|www\.)[^\s{}\\%$&]*[^\s{}\\%$&.,;:!?)\]]")
 
@@ -634,6 +638,10 @@ def tokenize_latex(text: str) -> list[Token]:
                 index = cursor
                 continue
             protected_end = end
+            dimension = _BARE_DIMENSION_RE.match(text, end)
+            if dimension:
+                # \\vskip -0.2in, \\kern2pt, \\tabcolsep=3pt plus 1fil: a TeX length, not prose.
+                protected_end = dimension.end()
             while protected_end < len(text) and text[protected_end] in " \t":
                 protected_end += 1
             add("protected", text[index:protected_end])
@@ -642,8 +650,10 @@ def tokenize_latex(text: str) -> list[Token]:
 
         if text[index] in "{[":
             group_end = _read_balanced(text, index, text[index], "}" if text[index] == "{" else "]")
-            if _DIMENSION_RE.fullmatch(text[index + 1 : group_end - 1]):
-                # A bare number or length, e.g. {4pt} or {0.5\\linewidth}, is never prose.
+            inner = text[index + 1 : group_end - 1]
+            if _DIMENSION_RE.fullmatch(inner) or _LABEL_KEY_RE.fullmatch(inner):
+                # A bare number or length ({4pt}, {0.5\\linewidth}) or a label key passed to a
+                # custom macro ({app:cl_results}) is never prose.
                 add("protected", text[index:group_end])
                 index = group_end
                 continue

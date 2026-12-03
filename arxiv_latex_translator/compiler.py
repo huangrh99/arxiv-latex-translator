@@ -55,6 +55,14 @@ _MICROTYPE_HOOK = (
 )
 
 
+# pdfTeX-only primitives; under XeTeX they are undefined or make hyperref pick the pdfTeX driver.
+_PDFTEX_SETTING_RE = re.compile(
+    r"^[ \t]*\\pdf(?:output|minorversion|majorversion|compresslevel|objcompresslevel|inclusionerrorlevel|suppresswarningpagegroup)"
+    r"[ \t]*=?[ \t]*\d+[ \t]*\n?",
+    re.M,
+)
+
+
 def _drop_driver_options(text: str) -> str:
     """Remove pdfTeX/dvips driver options, which make hyperref or graphicx fail under XeLaTeX."""
 
@@ -66,21 +74,17 @@ def _drop_driver_options(text: str) -> str:
 
 
 def _use_prebuilt_bibliography(root: Path, text: str) -> str:
-    """Use the shipped <root>.bbl when the .bib files named by \\bibliography are not in the source.
+    """Use the shipped <root>.bbl instead of running BibTeX, as arXiv itself does.
 
-    Running BibTeX without its database would replace the author's .bbl with an empty one.
+    arXiv never runs BibTeX, so the shipped .bbl is what its PDF used. Running BibTeX
+    without the .bib would empty it, and Tectonic's BibTeX can crash on some databases.
     """
 
     prebuilt = root.with_suffix(".bbl")
     if not prebuilt.is_file():
         return text
 
-    def replace(match: re.Match[str]) -> str:
-        names = [name.strip() for name in match.group(1).split(",") if name.strip()]
-        missing = [name for name in names if not (root.parent / (name if name.endswith(".bib") else f"{name}.bib")).is_file()]
-        return f"\\input{{{prebuilt.name}}}" if missing else match.group(0)
-
-    return re.sub(r"\\bibliography\{([^}]*)\}", replace, text)
+    return re.sub(r"\\bibliography\{[^}]*\}", lambda _match: f"\\input{{{prebuilt.name}}}", text)
 
 
 def _prepare_for_xelatex(root: Path) -> None:
@@ -89,12 +93,13 @@ def _prepare_for_xelatex(root: Path) -> None:
     for path in [root, *sorted(candidate for candidate in root.parent.rglob("*.tex") if candidate != root)]:
         text = path.read_text(encoding="utf-8", errors="replace")
         updated = _use_prebuilt_bibliography(root, _drop_driver_options(text))
+        updated = _PDFTEX_SETTING_RE.sub("", updated)
         if path == root and _MICROTYPE_HOOK not in updated:
-            match = re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{[^}]+\}[^\n]*\n?", updated)
+            match = re.search(r"\\documentclass\b", updated)
             if match:
-                # microtype may be loaded by a class or style file; its letterspacing and
-                # \\DisableLigatures only work with pdfTeX.
-                updated = updated[: match.end()] + _MICROTYPE_HOOK + updated[match.end() :]
+                # microtype may be loaded by the class itself, so register the hook before
+                # \\documentclass; its letterspacing and \\DisableLigatures only work with pdfTeX.
+                updated = updated[: match.start()] + _MICROTYPE_HOOK + updated[match.start() :]
         if updated != text:
             path.write_text(updated, encoding="utf-8")
 

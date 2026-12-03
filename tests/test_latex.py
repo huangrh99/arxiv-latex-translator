@@ -611,3 +611,27 @@ def test_non_prose_arguments_are_protected(source: str, hidden: str) -> None:
 
 def test_prose_in_custom_macro_stays_translatable() -> None:
     assert "Our results" in _translatable("\\mypara{Our results} are strong.\n")
+
+
+@pytest.mark.parametrize(
+    ("source", "hidden"),
+    [
+        ("\\vskip -0.2in We describe the setup.\n", "in"),
+        ("\\vskip 0.25in\n", "in"),
+        ("\\kern2pt Next.\n", "pt"),
+        ("\\tabcolsep=3pt plus 1fil Table text.\n", "fil"),
+    ],
+)
+def test_bare_tex_dimensions_are_protected(source: str, hidden: str) -> None:
+    translatable = _translatable(source)
+    assert hidden not in translatable.replace("Next", "").replace("Table text", "").replace("We describe the setup", "")
+
+
+def test_spaced_number_and_word_after_command_stay_prose() -> None:
+    assert "3 in total" in _translatable("We list them\\ldots 3 in total.\n")
+
+
+def test_label_like_arguments_of_custom_macros_are_protected() -> None:
+    translatable = _translatable("\\apptocentry{More Results}{app:cl_results}\n\\mybox{Note: this matters}\n")
+    assert "app:cl_results" not in translatable and "cl_results" not in translatable
+    assert "More Results" in translatable and "Note: this matters" in translatable

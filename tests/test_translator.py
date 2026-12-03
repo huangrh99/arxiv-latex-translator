@@ -114,11 +114,6 @@ def test_prebuilt_bbl_is_used_when_bib_is_missing(tmp_path: Path) -> None:
     text = root.read_text()
     assert "\\input{main.bbl}" in text and "\\bibliography{" not in text
 
-    (tmp_path / "refs.bib").write_text("@misc{a, title={A}}\n")
-    root.write_text("\\documentclass{article}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}\n")
-    _prepare_for_xelatex(root)
-    assert "\\bibliography{refs}" in root.read_text()
-
 
 def test_pdftex_driver_options_are_removed(tmp_path: Path) -> None:
     from arxiv_latex_translator.compiler import _prepare_for_xelatex
@@ -140,5 +135,38 @@ def test_microtype_from_style_file_with_disable_ligatures_compiles(monkeypatch, 
         "\\begin{document}\n中文\n\\end{document}\n",
         encoding="utf-8",
     )
+    result = compile_latex(root, tmp_path / "artifacts")
+    assert result.returncode == 0, result.stdout[-1500:]
+
+
+def test_pdftex_only_settings_are_removed_and_class_microtype_is_hooked(tmp_path: Path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    root.write_text("\\pdfoutput=1\n\\pdfminorversion = 7\n\\documentclass{article}\n\\begin{document}\nx\n\\end{document}\n")
+    _prepare_for_xelatex(root)
+    text = root.read_text()
+    assert "\\pdfoutput" not in text and "\\pdfminorversion" not in text
+    assert text.index("\\AddToHook") < text.index("\\documentclass")
+
+
+def test_shipped_bbl_is_preferred_like_arxiv(tmp_path: Path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    (tmp_path / "refs.bib").write_text("@misc{a, title={A}}\n")
+    (tmp_path / "main.bbl").write_text("\\begin{thebibliography}{1}\\bibitem{a} A.\\end{thebibliography}\n")
+    root.write_text("\\documentclass{article}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}\n")
+    _prepare_for_xelatex(root)
+    assert "\\input{main.bbl}" in root.read_text()
+
+
+def test_class_loaded_microtype_with_disable_ligatures_compiles(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LATEX_COMMAND", "xelatex")
+    (tmp_path / "paperclass.cls").write_text(
+        "\\LoadClass{article}\n\\RequirePackage{microtype}\n\\DisableLigatures[f]{family=sf*}\n"
+    )
+    root = tmp_path / "main.tex"
+    root.write_text("\\pdfoutput=1\n\\documentclass{paperclass}\n\\usepackage{hyperref}\n\\begin{document}\n中文\n\\end{document}\n", encoding="utf-8")
     result = compile_latex(root, tmp_path / "artifacts")
     assert result.returncode == 0, result.stdout[-1500:]
