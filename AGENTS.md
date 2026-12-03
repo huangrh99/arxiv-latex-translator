@@ -44,4 +44,4 @@ PYTHONPATH=. python3 -m pytest -q
 
 For pipeline changes, also verify a real completed job through the Mac mini HTTPS endpoint. Check history search, token accounting, translated PDF text, comparison reading, protected structures, source assets, and compiler return code.
 
-After persistent changes pass validation, create a local milestone commit and push only when the user explicitly requests a remote update. Do not create a PR or deploy unrelated changes.
+After persistent changes pass validation, update everything without asking for confirmation: commit and push to `main`, restart the Mac mini backend once Syncthing has synced the change and no job is running, and copy changed frontend files under `arxiv_latex_translator/static/` to the GitHub Pages repository, then commit and push there too. Never commit access tokens, task data, or private backend URLs. Do not create a PR or deploy unrelated changes.
