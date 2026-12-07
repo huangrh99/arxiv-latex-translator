@@ -87,6 +87,32 @@ def _use_prebuilt_bibliography(root: Path, text: str) -> str:
     return re.sub(r"\\bibliography\{[^}]*\}", lambda _match: f"\\input{{{prebuilt.name}}}", text)
 
 
+_FONTSPEC_OPTIONS = "\\PassOptionsToPackage{no-math}{fontspec}\n"
+
+
+def _pass_package_options(text: str) -> str:
+    """Give packages that the class or xeCJK loads first the options they need, before \\documentclass."""
+
+    document = re.search(r"\\documentclass\b", text)
+    if not document:
+        return text
+    lines = []
+    options = [
+        option.strip()
+        for match in re.finditer(r"\\(?:usepackage|RequirePackage)\s*\[([^\]]*)\]\s*\{xcolor\}", text)
+        for option in match.group(1).split(",")
+        if option.strip()
+    ]
+    if options:
+        # A style may load xcolor without options first; the later \\usepackage[table]{xcolor} then clashes.
+        lines.append(f"\\PassOptionsToPackage{{{','.join(dict.fromkeys(options))}}}{{xcolor}}\n")
+    if not re.search(r"\{(?:fontspec|unicode-math|mathspec)\}", text):
+        # xeCJK loads fontspec, which would replace the math fonts a pdfTeX paper set up itself.
+        lines.append(_FONTSPEC_OPTIONS)
+    prefix = "".join(line for line in lines if line not in text)
+    return text[: document.start()] + prefix + text[document.start() :]
+
+
 def _prepare_for_xelatex(root: Path) -> None:
     """Adjust pdfTeX-specific source so it compiles with XeLaTeX or Tectonic."""
 
@@ -105,8 +131,16 @@ def _prepare_for_xelatex(root: Path) -> None:
                 # microtype may be loaded by the class itself, so register the hook before
                 # \\documentclass; its letterspacing and \\DisableLigatures only work with pdfTeX.
                 updated = updated[: match.start()] + _MICROTYPE_HOOK + updated[match.start() :]
+        if path == root:
+            updated = _pass_package_options(updated)
         if updated != text:
             path.write_text(updated, encoding=encoding)
+    for path in root.parent.rglob("*.bib"):
+        text = path.read_text(encoding="latin-1")
+        # An empty name ("A and and B") crashes Tectonic's BibTeX.
+        updated = re.sub(r"(?<=\s)and(?:\s+and)+(?=\s)", "and", text)
+        if updated != text:
+            path.write_text(updated, encoding="latin-1")
 
 
 def _ensure_cjk_support(root: Path) -> bool:
@@ -153,6 +187,8 @@ def compile_latex(root: Path, artifact_dir: Path) -> CompileResult:
             command,
             cwd=str(root.parent),
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -171,7 +207,9 @@ def compile_latex(root: Path, artifact_dir: Path) -> CompileResult:
     if returncode == 0 and produced_pdf.exists():
         artifact_dir.mkdir(parents=True, exist_ok=True)
         pdf_path = artifact_dir / "translated.pdf"
-        shutil.copy2(produced_pdf, pdf_path)
+        temporary = artifact_dir / "translated.pdf.tmp"
+        shutil.copy2(produced_pdf, temporary)
+        os.replace(temporary, pdf_path)  # a reader never sees a half-written PDF
     return CompileResult(tuple(command), returncode, stdout, stderr, pdf_path, duration)
 
 
@@ -185,15 +223,18 @@ def _ghostscript() -> str | None:
 def view_pdf(pdf_path: Path) -> Path:
     """Return a smaller copy of ``pdf_path`` for in-browser reading, creating it on first use.
 
-    Images are downsampled to 150 dpi while text and vector graphics stay intact, and the
-    result is linearized so a viewer can show the first page early. Falls back to the
+    Images are downsampled to 150 dpi while text and vector graphics stay intact. Page objects go
+    into object streams (not a linearized file): PDF.js checks the last page when opening a file,
+    and with the page objects spread out it would read almost everything first. Falls back to the
     original when Ghostscript is unavailable; when the copy would be larger, the view is a copy of
     the original so the decision is cached.
     """
 
     view_path = pdf_path.with_name(f"{pdf_path.stem}-view.pdf")
     with _view_lock:
-        if view_path.is_file() and view_path.stat().st_mtime >= pdf_path.stat().st_mtime:
+        # The view carries the mtime of the PDF it was made from, so a newer PDF always replaces it.
+        source_mtime = int(pdf_path.stat().st_mtime)
+        if view_path.is_file() and int(view_path.stat().st_mtime) == source_mtime:
             return view_path
         gs = _ghostscript()
         if gs is None:
@@ -205,7 +246,6 @@ def view_pdf(pdf_path: Path) -> Path:
             "-dCompatibilityLevel=1.5",
             "-dPDFSETTINGS=/ebook",
             "-dDetectDuplicateImages=true",
-            "-dFastWebView=true",
             "-dNOPAUSE",
             "-dBATCH",
             "-dQUIET",
@@ -223,7 +263,5 @@ def view_pdf(pdf_path: Path) -> Path:
             # Remember that this PDF does not compress, so later requests do not rerun Ghostscript.
             temporary.unlink(missing_ok=True)
             shutil.copyfile(pdf_path, view_path)
-        source_mtime = pdf_path.stat().st_mtime
-        if view_path.stat().st_mtime < source_mtime:
-            os.utime(view_path, (source_mtime, source_mtime))
+        os.utime(view_path, (source_mtime, source_mtime))
         return view_path

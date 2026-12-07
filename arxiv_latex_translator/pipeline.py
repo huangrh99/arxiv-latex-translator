@@ -174,7 +174,15 @@ class JobManager:
                     # Jobs from before run timing existed: a single run spans creation to completion.
                     job.elapsed_seconds = job.updated_at - job.created_at
                     timing_changed = True
-                if job.status in {"queued", "running"}:
+                if job.status in {"queued", "running"} and job.pdf_path and Path(job.pdf_path).is_file():
+                    # Interrupted while translating the Appendix or rechecking: the earlier PDF is still valid.
+                    job.status = job.phase = "completed"
+                    job.progress = 100
+                    job.message = "服务重启导致操作中断，已有 PDF 仍可使用"
+                    job.error = "服务重启导致操作中断，请重新发起"
+                    job.translate_appendix = False
+                    timing_changed = True
+                elif job.status in {"queued", "running"}:
                     job.status = "failed"
                     job.phase = "failed"
                     job.message = "服务重启导致任务中断"
@@ -396,7 +404,7 @@ class JobManager:
             self._compile_and_finish(job, root)
         except Exception as exc:
             self._log(log_path, f"ERROR: recheck failed: {exc}")
-            self._update(job, status="failed", phase="failed", message="任务失败", error=str(exc), log_path=str(log_path))
+            self._finish_failed(job, exc)
 
     def repair_compile(self, job_id: str) -> Job:
         with self._lock:
@@ -651,7 +659,7 @@ Latest compiler log:
             self._compile_and_finish(job, root)
         except Exception as exc:
             self._log(log_path, f"ERROR: Codex compile repair failed: {exc}")
-            self._update(job, status="failed", phase="failed", message="任务失败", error=str(exc), log_path=str(log_path))
+            self._finish_failed(job, exc)
 
     @staticmethod
     def _preamble_abstract_span(preamble: str) -> tuple[int, int] | None:
@@ -809,7 +817,8 @@ Latest compiler log:
             total_fallbacks = 0
             for index, tex_file in enumerate(tex_files, start=1):
                 relative_name = str(tex_file.relative_to(translated_dir))
-                appendix_file = self._is_appendix_file(relative_name)
+                # A main file called e.g. paper_with_appendix.tex is still the paper itself.
+                appendix_file = tex_file != translated_root and self._is_appendix_file(relative_name)
                 source_tex_file = extracted_dir / tex_file.relative_to(translated_dir)
                 if appendix_file and not job.translate_appendix:
                     original_appendix = source_tex_file.read_text(encoding="utf-8", errors="replace")
@@ -829,7 +838,8 @@ Latest compiler log:
                     continue
                 if relative_name in translated_files:
                     translated_existing = tex_file.read_text(encoding="utf-8", errors="replace")
-                    if not looks_untranslated(original, translated_existing):
+                    # The Appendix pass keeps finished files: retranslating would discard their compile repairs.
+                    if job.translate_appendix or not looks_untranslated(original, translated_existing):
                         continue
                     translated_files.remove(relative_name)
                 if f"{relative_name}::main" in translated_files and not job.translate_appendix:
@@ -889,7 +899,8 @@ Latest compiler log:
                     abstract_start, abstract_end = abstract_span
                     abstract_source = prefix[abstract_start:abstract_end]
                     translated_abstract, abstract_stats = translate_segment(abstract_source, f"{relative_name}::abstract")
-                    if looks_untranslated(abstract_source, translated_abstract):
+                    total_fallbacks += abstract_stats.fallbacks
+                    if not abstract_stats.fallbacks and looks_untranslated(abstract_source, translated_abstract):
                         raise ProtectedRegionError("摘要翻译结果仍包含未翻译的英文段落")
                     prefix = prefix[:abstract_start] + translated_abstract + prefix[abstract_end:]
                     total_chunks += abstract_stats.chunks
@@ -925,7 +936,8 @@ Latest compiler log:
                     validation_source = body_source
                     validation_result = translated_body
                 self._set_codex_status("connected", "最近一次 Codex CLI 调用成功")
-                if not appendix_file and looks_untranslated(validation_source, validation_result):
+                # Sentences deliberately left in English were already counted as fallbacks.
+                if not appendix_file and not stats.fallbacks and looks_untranslated(validation_source, validation_result):
                     error = "翻译结果仍包含未翻译的英文段落，已阻止该文件进入编译"
                     self._log(log_path, f"translation-completeness validation failed: {relative_name}: {error}")
                     raise ProtectedRegionError(error)
@@ -980,20 +992,27 @@ Latest compiler log:
                 status = "disconnected" if self._is_codex_auth_error(detail) else "error"
                 message = "Codex CLI 认证失效，请重新登录" if status == "disconnected" else detail[-500:]
                 self._set_codex_status(status, message)
-            if job.translate_appendix and job.pdf_path and Path(job.pdf_path).is_file():
-                # The main-text PDF from the previous pass is still valid; keep it usable.
-                self._update(
-                    job,
-                    status="completed",
-                    phase="completed",
-                    progress=100,
-                    message="Appendix 翻译失败，主文 PDF 仍可使用",
-                    error=f"Appendix 翻译失败：{exc}",
-                    translate_appendix=False,
-                    log_path=str(log_path),
-                )
-                return
-            self._update(job, status="failed", phase="failed", message="任务失败", error=str(exc), log_path=str(log_path))
+            self._finish_failed(job, exc)
+
+    def _finish_failed(self, job: Job, exc: Exception) -> None:
+        """End a failed run. A PDF built earlier stays readable instead of disappearing with the failure."""
+
+        log_path = str(self._job_dir(job.id) / "job.log")
+        if not (job.pdf_path and Path(job.pdf_path).is_file()):
+            self._update(job, status="failed", phase="failed", message="任务失败", error=str(exc), log_path=log_path)
+            return
+        what = "Appendix 翻译失败" if job.translate_appendix else "自动修复未成功"
+        self._update(
+            job,
+            status="completed",
+            phase="completed",
+            progress=100,
+            message=f"{what}，{'主文' if job.translate_appendix else '已生成的'} PDF 仍可使用",
+            error=f"{what}：{exc}",
+            translate_appendix=False,
+            compile_failed=False,
+            log_path=log_path,
+        )
 
     def _compile_and_finish(self, job: Job, translated_root: Path, *, fallbacks: int = 0) -> None:
         """Compile the translated work tree as it is on disk and package the result.
@@ -1023,6 +1042,8 @@ Latest compiler log:
         for issue in issues:
             self._log(log_path, f"build check: {issue.kind} ({'blocking' if issue.blocking else 'warning'}): {issue.describe()}")
         self._update(job, quality_issues=[issue.describe() for issue in issues])
+        # The PDF exists from here on; a later failure must not lose it.
+        self._update(job, pdf_path=str(result.pdf_path))
         if any(issue.blocking for issue in issues) and self._start_automatic_compile_repair(job, quality=True):
             return
 
@@ -1030,7 +1051,7 @@ Latest compiler log:
         # Prepare the compressed reading copy now so the first view does not wait for it.
         threading.Thread(target=view_pdf, args=(result.pdf_path,), daemon=True).start()
         source_zip = artifact_dir / "translated-source.zip"
-        generated_suffixes = {".aux", ".bbl", ".blg", ".fls", ".fdb_latexmk", ".log", ".out", ".toc", ".xdv"}
+        generated_suffixes = {".aux", ".blg", ".fls", ".fdb_latexmk", ".log", ".out", ".toc", ".xdv"}
         with zipfile.ZipFile(source_zip, "w", zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(translated_dir.rglob("*")):
                 is_root_pdf = path == translated_root.with_suffix(".pdf")
@@ -1041,7 +1062,7 @@ Latest compiler log:
             status="completed",
             phase="completed",
             progress=100,
-            message="翻译和编译已完成" if fallbacks == 0 else f"翻译和编译已完成（{fallbacks} 个片段保留原文）",
+            message="翻译和编译已完成" if fallbacks == 0 else f"翻译和编译已完成（{fallbacks} 个句子保留原文）",
             pdf_path=str(result.pdf_path),
             source_path=str(source_zip),
             appendix_files=[] if job.translate_appendix else job.appendix_files,

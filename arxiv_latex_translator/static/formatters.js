@@ -86,13 +86,23 @@ window.arxivTranslateAppendix = async function arxivTranslateAppendix(apiUrl, jo
   const started = await fetch(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/appendix`), { method: 'POST' });
   let job = await started.json().catch(() => ({}));
   if (!started.ok) throw new Error(job.error || `HTTP ${started.status}`);
+  let misses = 0;
   while (job.status === 'queued' || job.status === 'running') {
     if (onProgress) onProgress(job);
     await new Promise(resolve => setTimeout(resolve, 3000));
-    const response = await fetch(jobUrl);
-    job = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
+    try {
+      const response = await fetch(jobUrl);
+      const value = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
+      job = value;
+      misses = 0;
+    } catch (error) {
+      // The job keeps running on the server; a few failed polls are only a network hiccup.
+      misses += 1;
+      if (misses >= 20) throw error;
+    }
   }
+  if (job.status === 'completed' && job.error) throw new Error(job.error);
   if (job.status !== 'completed') throw new Error(job.error || '翻译 Appendix 失败');
   return job;
 };

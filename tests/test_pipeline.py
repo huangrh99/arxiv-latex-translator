@@ -498,3 +498,49 @@ def test_latin1_sources_are_converted_not_corrupted(tmp_path: Path) -> None:
     source.write_bytes("Café résumé % note\nend\n".encode("latin-1"))
     JobManager._strip_comments_in_tree(tmp_path)
     assert source.read_text(encoding="utf-8") == "Café résumé end\n"
+
+
+def _finished(tmp_path, **fields):
+    from arxiv_latex_translator.pipeline import Job, JobManager
+
+    manager = JobManager(tmp_path / "jobs")
+    job = Job(id="2401.00001-x", source="2401.00001", arxiv_id="2401.00001", **fields)
+    artifacts = manager.base_dir / job.id / "artifacts"
+    artifacts.mkdir(parents=True)
+    (artifacts / "translated.pdf").write_bytes(b"%PDF")
+    job.pdf_path = str((artifacts / "translated.pdf").resolve())
+    manager._jobs[job.id] = job
+    manager._persist(job)
+    return manager, job
+
+
+def test_failed_quality_repair_keeps_the_built_pdf(tmp_path, monkeypatch):
+    from arxiv_latex_translator import pipeline
+    from arxiv_latex_translator.compiler import CompileResult
+
+    manager, job = _finished(tmp_path, status="running")
+    built = pipeline.Path(job.pdf_path)
+    job.pdf_path = None
+    root = manager.base_dir / job.id / "translated" / "main.tex"
+    root.parent.mkdir()
+    root.write_text("\\documentclass{article}\\begin{document}x\\end{document}")
+
+    class Broken:
+        def repair(self, *args, **kwargs):
+            raise RuntimeError("Codex down")
+
+    issue = pipeline.inspect_build.__globals__["BuildIssue"]("missing_glyphs", 9, True, "s", "e")
+    monkeypatch.setattr(pipeline, "compile_latex", lambda *a: CompileResult(("x",), 0, "", "", built, 0.1))
+    monkeypatch.setattr(pipeline, "inspect_build", lambda *a, **k: [issue])
+    monkeypatch.setattr(pipeline, "CodexCliTranslator", Broken)
+    manager._compile_and_finish(job, root)
+    assert job.status == "completed" and job.pdf_path == str(built)
+    assert "Codex down" in job.error
+
+
+def test_restart_during_appendix_keeps_the_job_readable(tmp_path):
+    from arxiv_latex_translator.pipeline import JobManager
+
+    _finished(tmp_path, status="running", translate_appendix=True, appendix_files=["a.tex"])
+    job = JobManager(tmp_path / "jobs").get("2401.00001-x")
+    assert job.status == "completed" and job.pdf_path and not job.translate_appendix and job.appendix_files

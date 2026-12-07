@@ -117,7 +117,7 @@ def test_pdf_supports_range_requests_and_caching(tmp_path: Path) -> None:
     manager, body = _completed_job_with_pdf(tmp_path)
     connection = _serve(manager)
 
-    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf", headers={"Range": "bytes=100-199"})
+    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf?v=1", headers={"Range": "bytes=100-199"})
     response = connection.getresponse()
     assert response.status == 206
     assert response.read() == body[100:200]
@@ -155,3 +155,18 @@ def test_view_pdf_falls_back_to_original(tmp_path: Path, monkeypatch) -> None:
     connection.request("GET", "/api/jobs/2401.12345-pdf/view")
     response = connection.getresponse()
     assert response.status == 200 and response.read() == body
+
+
+def test_log_is_not_cached_and_negative_length_is_rejected(tmp_path: Path) -> None:
+    manager, _ = _completed_job_with_pdf(tmp_path)
+    connection = _serve(manager)
+    connection.request("GET", "/api/jobs/2401.12345-pdf/pdf")
+    response = connection.getresponse()
+    response.read()
+    assert response.getheader("Cache-Control") == "no-store"
+
+    connection = _serve(manager)
+    connection.putrequest("POST", "/api/jobs")
+    connection.putheader("Content-Length", "-1")
+    connection.endheaders()
+    assert connection.getresponse().status == 400

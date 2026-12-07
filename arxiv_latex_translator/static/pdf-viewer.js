@@ -126,6 +126,69 @@ function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
 
+const RANGE_CHUNK = 128 * 1024;
+const FETCH_ATTEMPTS = 5;
+const FETCH_TIMEOUT = 60_000;
+
+const sleep = delay => new Promise(resolve => setTimeout(resolve, delay));
+
+// Fetch bytes [begin, end) and read the whole body, retrying dropped or stalled connections.
+async function fetchRange(url, begin, end) {
+  for (let attempt = 1; ; attempt += 1) {
+    const controller = new AbortController();
+    let timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+    try {
+      const response = await fetch(url, { headers: { Range: `bytes=${begin}-${end - 1}` }, signal: controller.signal });
+      if (!response.ok) {
+        const error = new Error(`HTTP ${response.status}`);
+        error.permanent = response.status < 500 && response.status !== 429 && response.status !== 408;
+        throw error;
+      }
+      // Slow is fine, stalled is not: the timeout restarts with every received piece.
+      const reader = response.body.getReader();
+      const pieces = [];
+      let size = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        pieces.push(value);
+        size += value.length;
+        clearTimeout(timer);
+        timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+      }
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const piece of pieces) { bytes.set(piece, offset); offset += piece.length; }
+      return { status: response.status, contentRange: response.headers.get('Content-Range') || '', bytes };
+    } catch (error) {
+      if (error.permanent || attempt >= FETCH_ATTEMPTS) throw error;
+      await sleep(500 * 2 ** attempt);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+// PDF.js never re-requests a range that failed, so one dropped connection would leave pages blank
+// forever. Reading the ranges here adds retries.
+async function openSource(url, onFailure) {
+  const head = await fetchRange(url, 0, RANGE_CHUNK);
+  const total = Number(head.contentRange.match(/\/(\d+)$/)?.[1]) || 0;
+  if (head.status !== 206) return { data: head.bytes };
+  // The server does not reveal the size (no CORS access to Content-Range): let PDF.js load the file.
+  if (!total) return { url };
+  if (head.bytes.length >= total) return { data: head.bytes };
+  const transport = new pdfjsLib.PDFDataRangeTransport(total, head.bytes);
+  transport.requestDataRange = (begin, end) => {
+    fetchRange(url, begin, end).then(
+      ({ status, bytes }) => transport.onDataRange(begin, status === 206 ? bytes : bytes.slice(begin, end)),
+      onFailure,
+    );
+  };
+  // Pages load on demand; PDF.js reads the rest in the background.
+  return { range: transport, length: total, rangeChunkSize: RANGE_CHUNK, disableStream: true };
+}
+
 function isCancelled(error) {
   return error?.name === 'RenderingCancelledException' || error?.name === 'AbortException';
 }
@@ -195,6 +258,7 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
   let laidOut = false;
   let expectedScrollTop = null;
   let renderTimer = 0;
+  let renderRun = 0;
   let saveTimer = 0;
   let toastTimer = 0;
   const history = [];
@@ -204,6 +268,10 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
     overlay.classList.add('error');
     progressBar.hidden = true;
     overlayText.textContent = `PDF 加载失败：${error?.message || error}`;
+    const again = element('button', '', { type: 'button', style: 'margin-top:10px;padding:6px 14px;cursor:pointer' });
+    again.textContent = '重新加载';
+    again.addEventListener('click', () => window.location.reload());
+    overlay.append(again);
   }
 
   function flash(message) {
@@ -312,8 +380,13 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
   function renderVisible() {
     const center = currentPage;
     const nearPages = new Set(nearPageNumbers());
+    if (!nearPages.size) return;
     const targets = [...nearPages].sort((a, b) => Math.abs(a - center) - Math.abs(b - center));
-    for (const number of targets) renderView(views[number - 1]);
+    // The page being read comes first; its neighbours must not compete for a slow connection.
+    const run = ++renderRun;
+    renderView(views[targets[0] - 1]).finally(() => {
+      if (run === renderRun) for (const number of targets.slice(1)) renderView(views[number - 1]);
+    });
     const rendered = views.filter(view => view.renderedScale);
     if (rendered.length > KEEP_RENDERED_PAGES) {
       rendered
@@ -335,13 +408,31 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
     view.element.classList.remove('rendered');
   }
 
+  // Page objects are read one at a time: asking for all of them up front would download the whole file.
+  async function loadPage(view) {
+    if (view.page) return view.page;
+    view.loading ??= pdf.getPage(view.number).catch(error => { view.loading = null; throw error; });
+    const page = await view.loading;
+    if (!view.page) {
+      view.page = page;
+      const base = page.getViewport({ scale: 1 });
+      if (Math.abs(base.width - view.width) > 0.5 || Math.abs(base.height - view.height) > 0.5) {
+        view.width = base.width;
+        view.height = base.height;
+        layout();
+      }
+    }
+    return page;
+  }
+
   async function renderView(view) {
     if (!view || view.renderedScale === scale || view.pendingScale === scale) return;
     view.task?.cancel();
     const renderScale = scale;
     view.pendingScale = renderScale;
     try {
-      const page = view.page;
+      const page = await loadPage(view);
+      if (view.pendingScale !== renderScale) return;
       const viewport = page.getViewport({ scale: renderScale });
       const pixelRatio = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MAX_CANVAS_PIXELS / (viewport.width * viewport.height)));
       const canvas = element('canvas');
@@ -372,6 +463,7 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
       if (view.pendingScale !== renderScale) return;
       bindSelectionEnd(textLayer);
       view.textLayer?.remove();
+      if (!view.canvas) return;
       view.canvas.after(textLayer);
       view.textLayer = textLayer;
       if (!view.links) await renderLinks(view);
@@ -431,7 +523,7 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
     else if (kind?.name === 'FitR') top = args[3];
     let fraction = 0;
     if (typeof top === 'number') {
-      const base = view.page.getViewport({ scale: 1 });
+      const base = (await loadPage(view)).getViewport({ scale: 1 });
       fraction = clamp(base.convertToViewportPoint(0, top)[1] / base.height, 0, 1);
     }
     return { page: pageIndex + 1, fraction };
@@ -563,12 +655,8 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
 
   try {
     const loadingTask = pdfjsLib.getDocument({
-      url: source,
+      ...await openSource(source, error => showError(error)),
       withCredentials: false,
-      // The backend can be on a slow uplink: fetch only the byte ranges the visible pages need,
-      // instead of one long whole-file request that a proxy may cut off.
-      disableStream: true,
-      disableAutoFetch: true,
       cMapUrl: `${PDFJS_ASSETS_URL}/cmaps/`,
       cMapPacked: true,
       standardFontDataUrl: `${PDFJS_ASSETS_URL}/standard_fonts/`,
@@ -577,12 +665,13 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
       if (total) progressFill.style.width = `${Math.min(100, (loaded / total) * 100)}%`;
     };
     pdf = await loadingTask.promise;
-    const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pdf.getPage(index + 1)));
-    views = pages.map((page, index) => {
-      const base = page.getViewport({ scale: 1 });
+    // Assume every page has the size of the first one; loadPage corrects the exceptions.
+    const first = await pdf.getPage(1);
+    const base = first.getViewport({ scale: 1 });
+    views = Array.from({ length: pdf.numPages }, (_, index) => {
       const pageElement = element('div', 'pdf-page', { 'data-page': String(index + 1) });
       pagesHost.append(pageElement);
-      return { number: index + 1, page, width: base.width, height: base.height, element: pageElement, renderedScale: 0, pendingScale: 0 };
+      return { number: index + 1, page: index === 0 ? first : null, loading: null, width: base.width, height: base.height, element: pageElement, renderedScale: 0, pendingScale: 0 };
     });
     overlay.hidden = true;
     layout();

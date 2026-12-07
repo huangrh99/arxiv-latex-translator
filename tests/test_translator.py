@@ -183,3 +183,39 @@ def test_pdftex_settings_in_shipped_class_are_removed_without_touching_other_byt
     _prepare_for_xelatex(root)
 
     assert cls.read_bytes() == b"% caf\xe9\n\\RequirePackage{hyperref}\n"
+
+
+def test_package_options_are_passed_before_the_class_and_only_once(tmp_path):
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "paper.tex"
+    root.write_text("\\documentclass{article}\n\\usepackage[svgnames]{xcolor}\n\\begin{document}\nx\n\\end{document}\n")
+    _prepare_for_xelatex(root)
+    _prepare_for_xelatex(root)
+    text = root.read_text()
+    assert text.index("\\PassOptionsToPackage{svgnames}{xcolor}") < text.index("\\documentclass")
+    assert text.count("\\PassOptionsToPackage{svgnames}{xcolor}") == 1
+    assert text.count("\\PassOptionsToPackage{no-math}{fontspec}") == 1
+
+
+def test_empty_author_name_in_bib_is_fixed(tmp_path):
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "paper.tex"
+    root.write_text("\\documentclass{article}\n")
+    bib = tmp_path / "r.bib"
+    bib.write_text("@article{a, author={A, B and and\n and C, D}, title={Cats and dogs}}")
+    _prepare_for_xelatex(root)
+    assert bib.read_text() == "@article{a, author={A, B and C, D}, title={Cats and dogs}}"
+
+
+def test_cli_failure_reason_comes_from_events_not_stderr_noise():
+    import pytest
+    from arxiv_latex_translator.translator import TranslationError
+
+    def runner(*args, **kwargs):
+        stdout = '{"type":"thread.started"}\n{"type":"error","message":"stream disconnected before completion"}\n'
+        return subprocess.CompletedProcess(args, 1, stdout=stdout, stderr="failed to load skill")
+
+    with pytest.raises(TranslationError, match="stream disconnected"):
+        CodexCliTranslator(CodexConfig(), runner=runner).translate("x")

@@ -69,6 +69,23 @@ PROTECTED_ENVIRONMENTS = {
     "tikzpicture",
 }
 
+# Environments whose content is literal text, where % does not start a comment.
+VERBATIM_ENVIRONMENTS = {
+    "verbatim",
+    "verbatim*",
+    "lstlisting",
+    "minted",
+    "Verbatim",
+    "Verbatim*",
+    "BVerbatim",
+    "LVerbatim",
+    "SaveVerbatim",
+    "spverbatim",
+    "filecontents",
+    "filecontents*",
+    "tcblisting",
+}
+
 MATH_ENVIRONMENTS = {
     "equation",
     "equation*",
@@ -315,8 +332,11 @@ def _read_balanced(text: str, start: int, opening: str = "{", closing: str = "}"
     return len(text)
 
 
+_COMMAND_RE = re.compile(r"\\([A-Za-z@]+|.)")
+
+
 def _read_command(text: str, start: int) -> tuple[str, int]:
-    match = re.match(r"\\([A-Za-z@]+|.)", text[start:])
+    match = _COMMAND_RE.match(text, start)
     if not match:
         return text[start : start + 1], start + 1
     return match.group(0), start + len(match.group(0))
@@ -344,7 +364,8 @@ def strip_latex_comments(text: str) -> str:
 
     result: list[str] = []
     index = 0
-    protected_environments = PROTECTED_ENVIRONMENTS | {"comment"}
+    # Tables and math are protected from translation, but % still starts a comment there.
+    protected_environments = VERBATIM_ENVIRONMENTS | {"comment"}
     while index < len(text):
         environment = _BEGIN_RE.match(text, index) if text.startswith("\\begin", index) else None
         if environment and environment.group(1) in protected_environments:
@@ -371,7 +392,8 @@ def strip_latex_comments(text: str) -> str:
         if text[index] == "\\":
             command, end = _read_command(text, index)
             command_name = command[1:] if command.startswith("\\") else command
-            if command_name in FULL_COMMANDS or command_name in {"href", "includegraphics"}:
+            if command_name in {"url", "nolinkurl", "path", "href", "includegraphics"}:
+                # % is a literal character in these arguments.
                 cursor = end
                 while cursor < len(text) and text[cursor].isspace() and text[cursor] != "\n":
                     cursor += 1
@@ -398,6 +420,9 @@ def strip_latex_comments(text: str) -> str:
             index = newline + 1
             while index < len(text) and text[index] in " \t":
                 index += 1
+            if index < len(text) and text[index].isalpha() and re.search(r"\\[A-Za-z@]+$", "".join(result[-2:])):
+                # The comment ended a control word: \toprule%<newline>Model must not become \topruleModel.
+                result.append(" ")
             continue
         result.append(text[index])
         index += 1
@@ -759,8 +784,6 @@ def _make_chunks(tokens: list[Token], max_chars: int) -> list[tuple[str, dict[st
 
         for value, marker in parts:
             if marker is not None:
-                if fragment_length and fragment_length + len(value) > max_chars:
-                    flush_fragment()
                 fragment_parts.append(value)
                 fragment_protected[marker] = protected[marker]
                 fragment_indexes.append(indexes[0] if indexes else 0)
@@ -768,15 +791,23 @@ def _make_chunks(tokens: list[Token], max_chars: int) -> list[tuple[str, dict[st
                 continue
             remaining = value
             while remaining:
-                available = max_chars - fragment_length
-                if available == 0:
-                    flush_fragment()
-                    available = max_chars
-                fragment_parts.append(remaining[:available])
+                cut = len(remaining)
+                if fragment_length + cut > max_chars:
+                    # Papers often put a whole paragraph on one line. Split it after the first sentence
+                    # that reaches the target, so no word or sentence is cut in half.
+                    sentence = re.compile(r"[.!?]\s+").search(remaining, max(0, max_chars - fragment_length - 2))
+                    limit = max(1, 3 * max_chars - fragment_length)
+                    if sentence and sentence.end() <= limit:
+                        cut = sentence.end()
+                    elif cut > limit:
+                        space = remaining.rfind(" ", 0, limit)
+                        cut = space + 1 if space > 0 else limit
+                fragment_parts.append(remaining[:cut])
                 fragment_indexes.extend(indexes[:1])
-                fragment_length += min(len(remaining), available)
-                remaining = remaining[available:]
-                if fragment_length >= max_chars:
+                fragment_length += cut
+                ended = remaining[:cut]
+                remaining = remaining[cut:]
+                if remaining or (fragment_length >= max_chars and re.search(r"[.!?]\s+$", ended)):
                     flush_fragment()
         flush_fragment()
 
@@ -795,7 +826,7 @@ def _make_chunks(tokens: list[Token], max_chars: int) -> list[tuple[str, dict[st
 
 def _replace_markers(output: str, protected: dict[str, str]) -> str:
     expected = list(protected)
-    actual = re.findall(r"LATEXPROT\d{4}X", output)
+    actual = re.findall(r"LATEXPROT\d{4,}X", output)
     if len(actual) != len(expected):
         raise ProtectedRegionError("翻译结果中的保护标记数量异常")
     if actual != expected:
@@ -807,14 +838,14 @@ def _replace_markers(output: str, protected: dict[str, str]) -> str:
             raise ProtectedRegionError("翻译结果中的保护标记顺序发生变化")
         expected_markers = iter(expected)
         output = re.sub(
-            r"LATEXPROT\d{4}X",
+            r"LATEXPROT\d{4,}X",
             lambda _match: next(expected_markers),
             output,
         )
         actual = expected
     for marker, expected_marker in zip(actual, expected):
         output = output.replace(marker, protected[expected_marker], 1)
-    leftovers = re.findall(r"LATEXPROT\d{4}X", output)
+    leftovers = re.findall(r"LATEXPROT\d{4,}X", output)
     if leftovers:
         raise ProtectedRegionError(f"翻译结果包含未知保护标记：{leftovers[0]}")
     return output
@@ -919,7 +950,7 @@ def describe_marker_mismatch(output: str, protected: dict[str, str]) -> str:
     """Explain concretely how a response's placeholders differ from the input."""
 
     expected = list(protected)
-    actual = re.findall(r"LATEXPROT\d{4}X", output)
+    actual = re.findall(r"LATEXPROT\d{4,}X", output)
     problems: list[str] = []
     missing = [marker for marker in expected if marker not in actual]
     duplicated = sorted({marker for marker in actual if actual.count(marker) > 1})
@@ -938,7 +969,7 @@ def describe_marker_mismatch(output: str, protected: dict[str, str]) -> str:
     return "; ".join(problems) + ". Required order: " + " ".join(expected)
 
 
-_MARKER = r"LATEXPROT\d{4}X"
+_MARKER = r"LATEXPROT\d{4,}X"
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])((?:" + _MARKER + r")*)(\s+)|(\n[ \t]*\n\s*)")
 _FORBIDDEN_PROSE = re.compile(r"[\\$%{}&#^_]")
 
@@ -1058,6 +1089,19 @@ def _is_retryable_translation_error(error: TranslationError) -> bool:
             "temporarily unavailable",
             "connection reset",
             "websocket",
+            "stream disconnected",
+            "stream closed",
+            "error sending request",
+            "connection refused",
+            "connection closed",
+            "connection error",
+            "network error",
+            "internal server error",
+            "bad gateway",
+            "service unavailable",
+            "overloaded",
+            "high demand",
+            "空翻译结果",
             "返回码 502",
             "返回码 503",
             "返回码 504",
@@ -1115,6 +1159,7 @@ def translate_latex(
     translated_chunks = [""] * len(chunks)
     translated_characters = 0
     fallback_count = 0
+    failures: list[str] = []
     pending: list[tuple[int, str, dict[str, str], str]] = []
 
     for chunk_index, (content, protected, _) in enumerate(chunks):
@@ -1216,15 +1261,19 @@ def translate_latex(
                 feedback = "\nYour previous answer had these problems; fix them:\n" + "\n".join(
                     f"- sentence {number}: {problems[number]}" for number in todo
                 ) + "\n"
+        detail = ""
         if todo:
-            detail = "; ".join(f"sentence {number} ({sentences[number].strip()[:120]}): {problems[number]}" for number in todo)
-            error = ProtectedRegionError(f"Codex 连续三次返回无效 LaTeX 结构：{detail}")
-            error.chunk_feedback = detail  # type: ignore[attr-defined]
-            raise error
+            detail = "; ".join(
+                f"sentence {number} ({sentences[number].strip()[:120]}): {problems.get(number, 'no valid answer')}" for number in todo
+            )
+            # These sentences stay in English; translate_latex fails only when too many do.
         marked = [result[number] for number in sentences]
         translated = "".join(_restore_sentence(text, protected) + separator for text, (_, separator) in zip(marked, parts))
         validate_protected_structure(_restore_chunk_source(content, protected), translated) if marked == [sentence for sentence, _ in parts] else None
         usage = worker.total_usage if independent else None
+        if todo:
+            # Not cached as a translation, so a retry sends this chunk to Codex again.
+            return chunk_index, translated, {"source_hash": source_hash, "last_error": detail[:1500]}, len(todo), usage
         entry = {"source_hash": source_hash, "translated": translated, "fallback": "0", "sentences": marked}
         return chunk_index, translated, entry, 0, usage
 
@@ -1258,6 +1307,13 @@ def translate_latex(
                     chunk_cache[str(chunk_index)] = entry
                 if on_chunk_cached is not None:
                     on_chunk_cached(str(chunk_index), entry)
+                if entry.get("last_error"):
+                    failures.append(entry["last_error"])
             if first_error is not None:
                 raise first_error
+    if fallback_count:
+        # A few stubborn sentences may stay in English; more than a quarter means the output is unusable.
+        total = sum(_needs_translation(sentence) for content, _, _ in chunks for sentence, _ in split_sentences(content))
+        if fallback_count * 4 > total:
+            raise ProtectedRegionError(f"Codex 连续三次返回无效 LaTeX 结构：{'; '.join(failures)}")
     return _separate_control_words("".join(translated_chunks)), TranslationStats(len(chunks), translated_characters, fallback_count)

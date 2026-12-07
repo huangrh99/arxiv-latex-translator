@@ -660,3 +660,52 @@ def test_fancyhdr_position_codes_are_protected_but_content_is_not():
     protected = "".join(token.value for token in tokens if token.kind == "protected")
     translatable = "".join(token.value for token in tokens if token.kind == "translatable")
     assert "[L,C]" in protected and "Running title of paper" in translatable
+
+
+def test_comments_inside_tables_are_removed_but_verbatim_is_kept():
+    from arxiv_latex_translator.latex import strip_latex_comments
+
+    table = "\\begin{longtable}{ll}\na & 50\\% \\\\\n% \\caption{Old\n% }\n\\toprule%\nModel & b\n\\end{longtable}\n"
+    cleaned = strip_latex_comments(table)
+    assert "caption" not in cleaned and "\\toprule Model" in cleaned and "50\\%" in cleaned
+    verbatim = "\\begin{verbatim}\n% keep\n\\end{verbatim}"
+    assert strip_latex_comments(verbatim) == verbatim
+
+
+def test_unbalanced_brace_in_author_comment_does_not_swallow_the_paper():
+    from arxiv_latex_translator.latex import strip_latex_comments
+
+    assert "thanks" not in strip_latex_comments("\\author{A\n% \\thanks{x\n}\nBody % note\n")
+    assert "note" not in strip_latex_comments("\\author{A\n% \\thanks{x\n}\nBody % note\n")
+
+
+def test_placeholder_numbers_above_9999_are_restored():
+    from arxiv_latex_translator.latex import _restore_sentence, check_sentence
+
+    protected = {"LATEXPROT12345X": "\\cite{a}"}
+    assert _restore_sentence("见 LATEXPROT12345X。", protected) == "见 \\cite{a}。"
+    assert check_sentence("See LATEXPROT12345X.", "见。", protected)
+
+
+def test_long_paragraph_lines_are_split_between_sentences():
+    sentence = "This is a reasonably long sentence about diffusion models and rewards. "
+    chunks = _make_chunks(tokenize_latex(sentence * 60), 1000)
+    assert len(chunks) > 2
+    assert "".join(content for content, _, _ in chunks) == sentence * 60
+    assert all(content.endswith(". ") and content.startswith("This") for content, _, _ in chunks)
+
+
+def test_one_stubborn_sentence_stays_english_and_is_retried_later():
+    class Stubborn:
+        def translate(self, prompt, *, cwd=None):
+            body = prompt.rsplit("<latex>\n", 1)[1]
+            return "".join(
+                f"<s {n}>{'坏 $' if 'beta' in text else '译文。'}</s {n}>" for n, text in re.findall(r"<s (\d+)>(.*?)</s \1>", body, re.S)
+            )
+
+    cache: dict = {}
+    text = "The alpha method works. The beta method fails. The gamma method works. The delta one too. The last one ends."
+    translated, stats = translate_latex(text, Stubborn(), chunk_cache=cache)
+    assert "The beta method fails." in translated and translated.count("译文。") == 4
+    assert stats.fallbacks == 1
+    assert "translated" not in cache["0"] and cache["0"]["last_error"]

@@ -129,8 +129,8 @@
         </section>
       </div>
     </main>
-    <script src="config.js?v=20261203a"></script>
-    <script src="formatters.js?v=20261203a"></script>
+    <script src="config.js?v=20261207a"></script>
+    <script src="formatters.js?v=20261207a"></script>
     <script>
       const form = document.getElementById('job-form');
       const button = document.getElementById('submit');
@@ -156,9 +156,8 @@
       const backendUrl = document.getElementById('backend-url');
       const saveBackend = document.getElementById('save-backend');
       const backendToken = document.getElementById('backend-token');
-      const queryApiBase = new URLSearchParams(window.location.search).get('api') || '';
       const storedApiBase = readStoredApiBase();
-      const configuredApiBase = window.ARXIV_API_BASE || queryApiBase || storedApiBase;
+      const configuredApiBase = window.ARXIV_API_BASE || storedApiBase;
       function inferBackendBase() {
         if (window.location.protocol === 'file:') return 'http://127.0.0.1:8000';
         if (window.location.hostname.endsWith('.github.io')) return '';
@@ -211,12 +210,15 @@
         codexStatusDetail.textContent = value && value.message ? ` · ${value.message}` : '';
       }
 
+      let tokenRequested = false;
       async function loadCodexStatus() {
         try {
           const response = await fetch(apiUrl('/api/status'));
           if (response.status === 401) {
             renderCodexStatus({status: 'disconnected', message: unauthorizedMessage});
-            requestBackendSettings(backendToken);
+            // Only once: this runs every 15 seconds and must not steal the focus while typing.
+            if (!tokenRequested) requestBackendSettings(backendToken);
+            tokenRequested = true;
             return;
           }
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -315,7 +317,7 @@
           const displayId = job.display_arxiv_id || job.arxiv_id;
           const pendingAppendix = typeof window.arxivPendingAppendixCount === 'function' ? window.arxivPendingAppendixCount(job) : 0;
           const appendixAction = pendingAppendix ? `<button class="appendix-button history-appendix" data-appendix-job-id="${escapeHtml(job.id)}" type="button">继续翻译 Appendix（${pendingAppendix} 个文件）</button>` : '';
-          const readLinks = job.status === 'completed' && job.pdf_url ? `<div class="history-actions">${appendixAction}<a href="${escapeHtml(`compare.html?job=${encodeURIComponent(job.id)}`)}" target="_blank">翻译阅读</a></div>` : '';
+          const readLinks = job.pdf_url ? `<div class="history-actions">${appendixAction}<a href="${escapeHtml(`compare.html?job=${encodeURIComponent(job.id)}`)}" target="_blank">翻译阅读</a></div>` : '';
           return `<div class="history-item" role="button" tabindex="0" data-job-id="${escapeHtml(job.id)}"><div class="history-main"><span class="history-id">${escapeHtml(job.title || displayId)}</span><span class="history-status">${historyStatus(job)}</span></div>${job.title ? `<div class="history-arxiv-id">arXiv ${escapeHtml(displayId)}</div>` : ''}<div class="history-meta">${escapeHtml(updated)}${tokens}</div>${readLinks}</div>`;
         }).join('');
       }
@@ -376,12 +378,12 @@
         if (job.status === 'completed') {
           links.innerHTML = resultLinks(job);
           button.disabled = false;
-          clearInterval(timer);
+          clearTimeout(timer);
           loadHistory();
         } else if (job.status === 'failed') {
           links.innerHTML = `${retryLink(job)}${job.log_url ? `<a href="${escapeHtml(apiUrl(job.log_url))}" target="_blank">查看日志</a>` : ''}`;
           button.disabled = false;
-          clearInterval(timer);
+          clearTimeout(timer);
           loadHistory();
         }
       }
@@ -390,8 +392,15 @@
 
       function watchJob(id) {
         watchedJobId = id;
-        clearInterval(timer);
-        timer = setInterval(() => poll(id), 1000);
+        clearTimeout(timer);
+        timer = setTimeout(() => poll(id), 1000);
+      }
+
+      // One request at a time: on a slow connection overlapping polls can arrive out of order and
+      // show an old state over a newer one.
+      function pollAgain(id) {
+        clearTimeout(timer);
+        timer = setTimeout(() => poll(id), 1500);
       }
 
       async function poll(id) {
@@ -401,15 +410,17 @@
           if (id !== watchedJobId) return;
           if (!response.ok) throw new Error(job.error || `HTTP ${response.status}`);
           showJob(job);
+          if (job.status !== 'completed' && job.status !== 'failed') pollAgain(id);
         } catch (error) {
           if (id !== watchedJobId) return;
           if (error instanceof TypeError) {
             statusBox.hidden = false;
             message.className = 'error';
             message.textContent = connectionMessage();
+            pollAgain(id);
             return;
           }
-          clearInterval(timer);
+          clearTimeout(timer);
           statusBox.hidden = false;
           message.className = 'error';
           message.textContent = `读取任务失败：${error.message}`;
@@ -457,7 +468,7 @@
 
       historyList.addEventListener('keydown', event => {
         if (event.key !== 'Enter' && event.key !== ' ') return;
-        if (event.target.closest('a')) return;
+        if (event.target.closest('a, button')) return;
         const item = event.target.closest('[data-job-id]');
         if (!item) return;
         event.preventDefault();
@@ -466,7 +477,8 @@
 
       function openHistoryJob(id) {
         links.innerHTML = '';
-        watchJob(id);
+        clearTimeout(timer);
+        watchedJobId = id;
         poll(id);
       }
 

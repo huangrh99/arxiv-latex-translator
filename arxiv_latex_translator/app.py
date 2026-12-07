@@ -94,7 +94,10 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(end - start + 1))
         if status == HTTPStatus.PARTIAL_CONTENT:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        if allowed_root is None:
+        if allowed_root is None and "v" not in parse_qs(urlparse(self.path).query):
+            # Without a version the same address can change, such as a running job's log.
+            self.send_header("Cache-Control", "no-store")
+        elif allowed_root is None:
             # Job files are addressed with a ?v= version, so a browser may reuse them; static pages must stay fresh.
             self.send_header("Cache-Control", "private, max-age=86400")
         self.end_headers()
@@ -228,6 +231,9 @@ class TranslatorHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._json({"error": "Content-Length 无效"}, HTTPStatus.BAD_REQUEST)
             return
+        if length < 0:
+            self._json({"error": "Content-Length 无效"}, HTTPStatus.BAD_REQUEST)
+            return
         if length > 64 * 1024:
             self._json({"error": "请求过大"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             return
@@ -302,6 +308,12 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             self._json(job.to_dict(), HTTPStatus.ACCEPTED)
             return
         self._json({"error": "路径不存在"}, HTTPStatus.NOT_FOUND)
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the browser closed the connection, for example when leaving a PDF page
 
     def log_message(self, format: str, *args: object) -> None:
         return

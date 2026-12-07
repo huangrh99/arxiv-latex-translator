@@ -134,9 +134,9 @@ def _summarize_cli_failure(output: str) -> str:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") != "turn.failed":
+        if not isinstance(event, dict) or event.get("type") not in {"turn.failed", "error"}:
             continue
-        error = event.get("error")
+        error = event.get("error") or event.get("message")
         if isinstance(error, dict):
             message = error.get("message")
         else:
@@ -147,8 +147,9 @@ def _summarize_cli_failure(output: str) -> str:
             except json.JSONDecodeError:
                 nested = None
             if isinstance(nested, dict):
-                message = nested.get("error", {}).get("message") or nested.get("detail") or message
-            messages.append(message)
+                inner = nested.get("error")
+                message = (inner.get("message") if isinstance(inner, dict) else inner) or nested.get("detail") or message
+            messages.append(str(message))
     if messages:
         return messages[-1].strip()
     return output.strip()[-2000:]
@@ -206,6 +207,8 @@ class CodexCliTranslator:
                 command,
                 input=prompt,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 capture_output=True,
                 cwd=str(run_cwd) if run_cwd else None,
                 timeout=self.config.timeout_seconds,
@@ -217,7 +220,9 @@ class CodexCliTranslator:
             raise TranslationError(f"无法启动 Codex CLI：{exc}") from exc
         self.last_stderr = result.stderr or ""
         if result.returncode != 0:
-            detail = _summarize_cli_failure(result.stderr or result.stdout or "未知错误")
+            # The reason is in the JSON events on stdout; stderr often holds unrelated warnings.
+            failed = '"turn.failed"' in (result.stdout or "") or '"error"' in (result.stdout or "")
+            detail = _summarize_cli_failure((result.stdout if failed else "") or result.stderr or result.stdout or "未知错误")
             raise TranslationError(f"Codex CLI 返回码 {result.returncode}：{detail[-2000:]}")
         return result.stdout or ""
 

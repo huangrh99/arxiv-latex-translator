@@ -49,16 +49,15 @@
       <div id="notice" class="notice">正在读取任务…</div>
       <div id="pdf-viewer" hidden></div>
     </main>
-    <script src="config.js?v=20261204a"></script>
-    <script src="formatters.js?v=20261204a"></script>
+    <script src="config.js?v=20261207a"></script>
+    <script src="formatters.js?v=20261207a"></script>
     <script type="module">
-      import { createPdfViewer } from './pdf-viewer.js?v=20261204a';
+      import { createPdfViewer } from './pdf-viewer.js?v=20261207a';
 
       const params = new URLSearchParams(window.location.search);
       const jobId = params.get('job') || '';
-      const queryApiBase = params.get('api') || '';
       const storedApiBase = readStoredApiBase();
-      const configuredApiBase = window.ARXIV_API_BASE || queryApiBase || storedApiBase;
+      const configuredApiBase = window.ARXIV_API_BASE || storedApiBase;
       const notice = document.getElementById('notice');
       const infoPanel = document.getElementById('info-panel');
       const viewerRoot = document.getElementById('pdf-viewer');
@@ -134,7 +133,8 @@
           const tokens = window.arxivTokenSummary(job);
           const duration = window.arxivDuration ? window.arxivDuration(job) : '';
           infoPanel.innerHTML = `<div>${escapeHtml(displayId)} · ${escapeHtml(job.message)}</div>${tokens ? `<div>${escapeHtml(tokens)}</div>` : ''}${duration ? `<div>耗时 ${escapeHtml(duration)}</div>` : ''}${Array.isArray(job.quality_issues) && job.quality_issues.length ? `<div style="margin-top:6px;color:#8a5a00">PDF 仍有问题：${job.quality_issues.map(escapeHtml).join('；')}</div>` : ''}<div>${job.pdf_url ? `<a href="${escapeHtml(apiUrl(job.pdf_url))}" target="_blank" rel="noreferrer">下载中文 PDF</a>` : ''}<a href="${escapeHtml(job.original_pdf_url)}" target="_blank" rel="noreferrer">原文 PDF</a><a href="${escapeHtml(job.arxiv_url)}" target="_blank" rel="noreferrer">arXiv 页面</a></div>`;
-          if (job.status !== 'completed' || !job.pdf_url) {
+          // An existing PDF stays readable while its Appendix is translated or it is rechecked.
+          if (!job.pdf_url) {
             showNotice(job.error || `翻译任务尚未完成：${job.message || job.status}`, job.status === 'failed');
             return;
           }
