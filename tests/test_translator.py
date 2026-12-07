@@ -282,3 +282,20 @@ def test_prepare_avoids_biber_and_replaces_letters_missing_from_old_fonts(tmp_pa
     _prepare_for_xelatex(root)
     text = root.read_text(encoding="utf-8")
     assert "backend=biber" in text and "\\logrequest" in text
+
+
+def test_prepare_handles_remaining_pdftex_leftovers(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    root.write_text(
+        "\\documentclass{article}\n\\pdfinfoomitdate 1\n\\newunicodechar{ū}{\\={u}}\n\\begin{document}\\vspace{7px}\n"
+        "\\bibliography{refs}\n\\begin{thebibliography}{1}\\end{thebibliography}\\end{document}",
+        encoding="utf-8",
+    )
+    _prepare_for_xelatex(root)
+    text = root.read_text(encoding="utf-8")
+    assert "\\newcount\\pdfinfoomitdate" in text
+    assert "\\newunicodechar{ū}" in text
+    assert "\\vspace{7bp}" in text
+    assert "\\bibliography{refs}" not in text

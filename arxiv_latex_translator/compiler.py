@@ -85,6 +85,8 @@ def _use_prebuilt_bibliography(root: Path, text: str) -> str:
 
     prebuilt = root.with_suffix(".bbl")
     if not prebuilt.is_file():
+        if "\\begin{thebibliography}" in text and not any(root.parent.rglob("*.bib")):
+            return re.sub(r"\\bibliography\{[^}]*\}", "", text)  # the references are already in the file
         return text
 
     return re.sub(r"\\bibliography\{[^}]*\}", lambda _match: f"\\input{{{prebuilt.name}}}", text)
@@ -155,6 +157,14 @@ _CJK_REPLACEMENT = (
 )
 
 
+# pdfTeX settings that XeTeX lacks. \\pdfoutput and \\pdftexversion stay undefined: packages use them to detect pdfTeX.
+_PDFTEX_DEFINITIONS = (
+    "".join(
+        f"\\ifdefined\\{name}\\else\\newcount\\{name}\\fi"
+        for name in ("pdfinfoomitdate", "pdfsuppressptexinfo", "pdfgentounicode", "pdfadjustspacing", "pdfprotrudechars", "pdfobjcompresslevel")
+    )
+    + "\\providecommand\\pdftrailerid[1]{}\n"
+)
 # With its .bbl shipped, biblatex does not need Biber; its request file makes Tectonic run Biber anyway.
 _BIBLATEX_HOOK = "\\ifdefined\\AddToHook\\AddToHook{package/biblatex/after}{\\renewcommand\\logrequest[2][]{}}\\fi\n"
 
@@ -172,7 +182,7 @@ _SPECIAL_LETTERS = {
     "\u2010": "-", "\u2011": "-", "\u2020": "{\\dag}", "\u2021": "{\\ddag}",
 }  # fmt: skip
 _KEY_OR_LETTER_RE = re.compile(
-    r"\\(?:\w*cite\w*|\w*ref|label|bibitem|includegraphics|input|include)\*?(?:\[[^\]]*\])*\{[^{}]*\}|[\u0100-\u024f\u2010\u2011\u2020\u2021]"
+    r"\\(?:\w*cite\w*|\w*ref|label|bibitem|includegraphics|input|include|newunicodechar|DeclareUnicodeCharacter)\*?(?:\[[^\]]*\])*\{[^{}]*\}|[\u0100-\u024f\u2010\u2011\u2020\u2021]"
 )
 
 
@@ -254,9 +264,12 @@ def _prepare_for_xelatex(root: Path) -> None:
             updated = re.sub(
                 r"\\includegraphics\*?\s*\[[^\]]*\]", lambda match: re.sub(r"(\d)px\b", r"\1bp", match.group(0)), updated
             )
+            updated = re.sub(r"(\{\s*-?\d*\.?\d+)\s*px(?=\s*\})", r"\1bp", updated)
             if not root.with_suffix(".bbl").is_file():
                 updated = _use_bibtex_for_biblatex(updated)
             updated = _use_prebuilt_bibliography(root, updated)
+        if path == root and _PDFTEX_DEFINITIONS not in updated:
+            updated = updated.replace("\\documentclass", _PDFTEX_DEFINITIONS + "\\documentclass", 1)
         if path == root and _MICROTYPE_HOOK not in updated:
             match = re.search(r"\\documentclass\b", updated)
             if match:
