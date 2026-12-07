@@ -70,6 +70,8 @@ def _drop_driver_options(text: str) -> str:
         options = [option for option in match.group(2).split(",") if option.strip() and option.strip() not in _DRIVER_OPTIONS]
         return match.group(1) + (f"[{','.join(options)}]" if options else "") + match.group(3)
 
+    # microtype's tracking only exists in pdfTeX and stops the build; the hook turns the rest off anyway.
+    text = re.sub(r"(\\(?:usepackage|RequirePackage))\s*\[[^\]]*\](\s*\{microtype\})", r"\1\2", text)
     return re.sub(r"(\\(?:documentclass|usepackage|RequirePackage))\[([^\]]*)\](\s*\{)", clean, text)
 
 
@@ -113,17 +115,101 @@ def _pass_package_options(text: str) -> str:
     return text[: document.start()] + prefix + text[document.start() :]
 
 
+_LATEX209_CLASS_OPTION_RE = re.compile(r"\d+pt|(?:a4|a5|b5|letter|legal)paper|(?:one|two)(?:side|column)|draft|final|leqno|fleqn|titlepage")
+
+
+def _modernize_documentstyle(text: str) -> str:
+    """Turn LaTeX 2.09's \\documentstyle into \\documentclass; its compatibility mode rejects \\usepackage."""
+
+    def replace(match: re.Match[str]) -> str:
+        options = [option.strip() for option in (match.group(1) or "").split(",") if option.strip()]
+        class_options = [option for option in options if _LATEX209_CLASS_OPTION_RE.fullmatch(option)]
+        packages = [option for option in options if option not in class_options]
+        result = "\\documentclass" + (f"[{','.join(class_options)}]" if class_options else "") + f"{{{match.group(2).strip()}}}"
+        return result + "".join(f"\n\\usepackage{{{package}}}" for package in packages)
+
+    return re.sub(r"^[ \t]*\\documentstyle\s*(?:\[([^\]]*)\])?\s*\{([^}]*)\}", replace, text, count=1, flags=re.M)
+
+
+def _drop_packages(text: str, names: set[str], replacement: str = "") -> str:
+    """Remove ``names`` from \\usepackage lists, putting ``replacement`` where they were loaded."""
+
+    def clean(match: re.Match[str]) -> str:
+        packages = [package.strip() for package in match.group(3).split(",") if package.strip()]
+        kept = [package for package in packages if package not in names]
+        if len(kept) == len(packages):
+            return match.group(0)
+        remaining = f"{match.group(1)}{match.group(2) or ''}{{{','.join(kept)}}}" if kept else ""
+        return remaining + replacement
+
+    return re.sub(r"(\\(?:usepackage|RequirePackage))\s*(\[[^\]]*\])?\s*\{([^}]*)\}", clean, text)
+
+
+# bbm only exists as bitmap fonts, which Tectonic cannot embed; dsfont draws the same symbols.
+_BBM_REPLACEMENT = "\\RequirePackage{dsfont}\\providecommand\\mathbbm[1]{\\mathds{#1}}\\providecommand\\mathbbmss[1]{\\mathds{#1}}"
+# xeCJK replaces the pdfTeX CJK packages, so their environments only need to pass the text through.
+_CJK_REPLACEMENT = (
+    "\\makeatletter\\@ifundefined{CJK*}{\\newenvironment{CJK}[3][]{}{}\\newenvironment{CJK*}[3][]{}{}}{}\\makeatother"
+    "\\providecommand\\CJKtilde{}"
+)
+
+
+def _replace_unsupported_packages(text: str) -> str:
+    # XeTeX reads UTF-8 natively, and refuses other input encodings.
+    text = _drop_packages(text, {"inputenc"})
+    text = _drop_packages(text, {"bbm"}, _BBM_REPLACEMENT)
+    text = _drop_packages(text, {"CJK", "CJKutf8"}, _CJK_REPLACEMENT)
+    return text
+
+
+def _convert_eps_figures(directory: Path) -> set[str]:
+    """Convert EPS figures to PDF, which Tectonic needs; return the names (without suffix) that have a PDF."""
+
+    converted = set()
+    gs = _ghostscript()
+    for path in sorted(candidate for pattern in ("*.eps", "*.epsi", "*.ps", "*.EPS") for candidate in directory.rglob(pattern)):
+        target = path.with_suffix(".pdf")
+        if not target.is_file() and gs is not None:
+            temporary = target.with_suffix(".tmp.pdf")
+            command = [gs, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-dEPSCrop", "-dAutoRotatePages=/None", "-sDEVICE=pdfwrite"]
+            try:
+                completed = subprocess.run(
+                    [*command, f"-sOutputFile={temporary}", str(path)], capture_output=True, stdin=subprocess.DEVNULL, timeout=120, check=False
+                )
+                if completed.returncode == 0 and temporary.is_file():
+                    os.replace(temporary, target)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            temporary.unlink(missing_ok=True)
+        if target.is_file():
+            converted.add(path.name)
+    return converted
+
+
+def _use_converted_figures(text: str, converted: set[str]) -> str:
+    def replace(match: re.Match[str]) -> str:
+        if match.group(1).rsplit("/", 1)[-1] + match.group(2) not in converted:
+            return match.group(0)
+        return match.group(1) + ".pdf"
+
+    return re.sub(r"([^\s{}\[\],=]+)(\.(?:epsi?|ps|EPS))(?=\s*[},\]])", replace, text)
+
+
 def _prepare_for_xelatex(root: Path) -> None:
     """Adjust pdfTeX-specific source so it compiles with XeLaTeX or Tectonic."""
 
     # The paper's own classes and packages can set \pdfoutput or load hyperref with [pdftex] too.
     others = (candidate for pattern in ("*.tex", "*.cls", "*.sty") for candidate in root.parent.rglob(pattern))
+    converted = _convert_eps_figures(root.parent)
     for path in [root, *sorted(candidate for candidate in others if candidate != root)]:
         # .tex files are already UTF-8; latin-1 round-trips the bytes of shipped .cls/.sty exactly.
         encoding = "utf-8" if path.suffix == ".tex" else "latin-1"
         text = path.read_text(encoding=encoding, errors="replace")
-        updated = _PDFTEX_SETTING_RE.sub("", _drop_driver_options(text))
+        updated = _modernize_documentstyle(text) if path == root else text
+        updated = _replace_unsupported_packages(_PDFTEX_SETTING_RE.sub("", _drop_driver_options(updated)))
         if path.suffix == ".tex":
+            # The px unit is pdfTeX-only; there 1px equals 1bp.
+            updated = re.sub(r"(=\s*\d*\.?\d+)\s*px\b", r"\1bp", _use_converted_figures(updated, converted))
             updated = _use_prebuilt_bibliography(root, updated)
         if path == root and _MICROTYPE_HOOK not in updated:
             match = re.search(r"\\documentclass\b", updated)

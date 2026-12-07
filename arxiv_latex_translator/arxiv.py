@@ -304,7 +304,7 @@ def find_main_tex(root: Path) -> Path:
     documents = []
     for path in tex_files:
         text = _without_comments(_read_tex(path))
-        declaration = re.search(r"\\documentclass\s*(?:\[[^]]*\])?\s*\{([^}]*)\}", text)
+        declaration = re.search(r"\\document(?:class|style)\s*(?:\[[^]]*\])?\s*\{([^}]*)\}", text)
         if declaration and "\\begin{document}" in text:
             documents.append((declaration.group(1).strip() == "standalone", path, len(text)))
     if documents:
@@ -312,6 +312,12 @@ def find_main_tex(root: Path) -> Path:
         documents.sort(key=lambda item: (item[0], item[1].stem.lower() not in preferred, -item[2]))
         return documents[0][1]
     return max(tex_files, key=lambda path: path.stat().st_size)
+
+
+def is_latex_document(root: Path) -> bool:
+    """Whether the source is LaTeX at all; some old papers are plain TeX, which cannot be typeset with Chinese here."""
+
+    return any(re.search(r"\\document(?:class|style)\b", _without_comments(_read_tex(path))) for path in root.rglob("*.tex"))
 
 
 _INCLUDE_RE = re.compile(

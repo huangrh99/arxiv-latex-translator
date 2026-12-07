@@ -107,6 +107,10 @@ FULL_COMMANDS = {
     "date",
     "thanks",
     "institute",
+    "affil",
+    "affiliation",
+    "address",
+    "email",
     "label",
     "ref",
     "pageref",
@@ -164,6 +168,17 @@ CONFIG_COMMANDS = {
     "crefname",
     "Crefname",
     "pagestyle",
+    "pagenumbering",
+    "newtoggle",
+    "providetoggle",
+    "toggletrue",
+    "togglefalse",
+    "settoggle",
+    "newbool",
+    "providebool",
+    "booltrue",
+    "boolfalse",
+    "setbool",
     "thispagestyle",
     "setcitestyle",
     "bibpunct",
@@ -208,6 +223,9 @@ CONFIG_COMMANDS = {
     "stopcontents",
     "printcontents",
     "icmlsetsymbol",
+    "icmlauthor",
+    "icmlaffiliation",
+    "icmlcorrespondingauthor",
 }
 
 # Commands whose first N mandatory arguments are colors, sizes, or specs; later arguments are prose.
@@ -241,6 +259,9 @@ LEADING_ARGUMENT_COMMANDS = {
     "hyperlink": 1,
     "hypertarget": 1,
     "captionof": 1,
+    "iftoggle": 1,
+    "ifbool": 1,
+    "ifthenelse": 1,
     "sethlcolor": 1,
     "addcontentsline": 2,
     # fancyhdr: the optional argument is a position code (L,C,R,E,O); the content stays translatable.
@@ -566,6 +587,14 @@ _LABEL_KEY_RE = re.compile(r"\s*[A-Za-z]{1,12}:[A-Za-z0-9_:.\-/]+\s*")
 _URL_RE = re.compile(r"(?:https?://|www\.)[^\s{}\\%$&]*[^\s{}\\%$&.,;:!?)\]]")
 
 
+# An accent and its letter (\\'e, \\"{u}, \\^\\i, \\v{c}); translating the letter alone would put an accent on Chinese text.
+_ACCENT_RE = re.compile(
+    r"""\\(?:['`^"~=.]|[vcHkurbdt](?=\s*\{))\s*\{\s*(?:\\[ij]\s*|[A-Za-z]{1,2})\s*\}"""
+    r"""|\\['`^"~=.](?:\\[ij](?![A-Za-z])|[A-Za-z])"""
+    r"""|\\c [cCsStT](?=[a-z])"""
+)
+
+
 def tokenize_latex(text: str) -> list[Token]:
     tokens: list[Token] = []
 
@@ -607,6 +636,11 @@ def tokenize_latex(text: str) -> list[Token]:
             continue
 
         if text[index] == "\\":
+            accent = _ACCENT_RE.match(text, index)
+            if accent:
+                add("protected", accent.group(0))
+                index = accent.end()
+                continue
             command, end = _read_command(text, index)
             command_name = command[1:] if command.startswith("\\") else command
             if command_name in MACRO_DEFINITION_COMMANDS:

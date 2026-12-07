@@ -219,3 +219,48 @@ def test_cli_failure_reason_comes_from_events_not_stderr_noise():
 
     with pytest.raises(TranslationError, match="stream disconnected"):
         CodexCliTranslator(CodexConfig(), runner=runner).translate("x")
+
+
+def test_prepare_replaces_packages_and_units_that_only_work_in_pdftex(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    root.write_text(
+        "\\documentclass{article}\n\\usepackage[latin9]{inputenc}\n\\usepackage[\ntracking=true\n]{microtype}\n"
+        "\\usepackage{amsmath, bbm}\n\\usepackage{CJKutf8}\n\\begin{document}\n\\includegraphics[width=360px]{a}\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    _prepare_for_xelatex(root)
+    text = root.read_text(encoding="utf-8")
+    assert "inputenc" not in text
+    assert "tracking" not in text
+    assert "\\usepackage{microtype}" in text
+    assert "\\usepackage{amsmath}\\RequirePackage{dsfont}" in text
+    assert "CJKutf8" not in text and "\\newenvironment{CJK*}[3][]{}{}" in text
+    assert "width=360bp" in text
+    _prepare_for_xelatex(root)
+    assert root.read_text(encoding="utf-8") == text
+
+
+def test_prepare_converts_eps_figures_to_pdf(tmp_path, monkeypatch) -> None:
+    from arxiv_latex_translator import compiler
+
+    (tmp_path / "fig.eps").write_text("%!PS", encoding="utf-8")
+    (tmp_path / "fig.pdf").write_bytes(b"%PDF")  # as Ghostscript would write
+    (tmp_path / "bad.eps").write_text("%!PS", encoding="utf-8")
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: None)
+    root = tmp_path / "main.tex"
+    root.write_text("\\documentclass{article}\n\\includegraphics{fig.eps}\\epsfig{file=bad.eps,width=1cm}", encoding="utf-8")
+    compiler._prepare_for_xelatex(root)
+    text = root.read_text(encoding="utf-8")
+    assert "{fig.pdf}" in text
+    assert "file=bad.eps" in text
+
+
+def test_documentstyle_becomes_documentclass() -> None:
+    from arxiv_latex_translator.compiler import _modernize_documentstyle
+
+    assert (
+        _modernize_documentstyle("\\documentstyle[12pt,epsf]{article}\n\\begin{document}")
+        == "\\documentclass[12pt]{article}\n\\usepackage{epsf}\n\\begin{document}"
+    )

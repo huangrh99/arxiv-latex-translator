@@ -709,3 +709,19 @@ def test_one_stubborn_sentence_stays_english_and_is_retried_later():
     assert "The beta method fails." in translated and translated.count("译文。") == 4
     assert stats.fallbacks == 1
     assert "translated" not in cache["0"] and cache["0"]["last_error"]
+
+
+def test_accents_stay_with_their_letter() -> None:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    text = "Poincar\\'e and M\\\"{u}ller, Ho\\v{r}ava, na\\\"\\i ve"
+    translatable = [token.value for token in tokenize_latex(text) if token.kind == "translatable"]
+    assert translatable == ["Poincar", " and M", "ller, Ho", "ava, na", " ve"]
+
+
+def test_toggle_names_are_protected() -> None:
+    from arxiv_latex_translator.latex import tokenize_latex
+
+    tokens = tokenize_latex("\\iftoggle{arxiv}{Long text}{Short}")
+    assert all("arxiv" not in token.value for token in tokens if token.kind == "translatable")
+    assert any("Long text" in token.value for token in tokens if token.kind == "translatable")

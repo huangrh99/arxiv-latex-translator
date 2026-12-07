@@ -271,3 +271,13 @@ def test_truncated_gzip_gives_clear_message(tmp_path: Path) -> None:
     archive.write_bytes(gzip.compress(os.urandom(20000))[:5000])
     with pytest.raises(RuntimeError, match="不完整"):
         extract_source(archive, tmp_path / "out")
+
+
+def test_plain_tex_source_is_recognized(tmp_path) -> None:
+    from arxiv_latex_translator.arxiv import is_latex_document
+
+    source = tmp_path / "paper.tex"
+    source.write_text("% \\documentclass{article}\n\\input harvmac\nText\n\\bye\n")
+    assert not is_latex_document(tmp_path)
+    source.write_text("\\documentstyle[12pt]{article}\n")
+    assert is_latex_document(tmp_path)

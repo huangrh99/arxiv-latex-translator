@@ -23,6 +23,7 @@ from .arxiv import (
     fetch_title,
     find_main_tex,
     included_tex_files,
+    is_latex_document,
     parse_arxiv_input,
 )
 from .compiler import compile_latex, view_pdf
@@ -770,6 +771,8 @@ Latest compiler log:
                 extract_source(source_archive, extracted_dir)
             self._strip_comments_in_tree(extracted_dir)
             root = find_main_tex(extracted_dir)
+            if not is_latex_document(extracted_dir):
+                raise RuntimeError("这篇论文不是用 LaTeX 编写的（plain TeX 等格式），暂不支持翻译")
             self._log(log_path, f"main tex: {root.relative_to(extracted_dir)}")
 
             self._update(job, phase="translate", progress=25, message="正在保护 LaTeX 结构并调用 Codex CLI")
