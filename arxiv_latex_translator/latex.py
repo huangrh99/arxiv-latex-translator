@@ -191,6 +191,7 @@ CONFIG_COMMANDS = {
     "Crefname",
     "pagestyle",
     "pagenumbering",
+    "pgfplotslegendfromname",
     "setlist",
     "newlist",
     "thisfloatsetup",

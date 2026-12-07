@@ -222,7 +222,7 @@ def _replace_unsupported_packages(text: str) -> str:
     text = text.replace("{\\errmessage{\\noexpand patch failed}}", "{}")
     # The AAAI style accepts nothing but pdfTeX, although it works with XeTeX.
     text = re.sub(r"\\RequirePDFTeX(?![A-Za-z])", "", text)
-    text = _drop_packages(text, {"shuffle"}, "\\providecommand\\shuffle{\\mathbin{\\sqcup\\mkern-3mu\\sqcup}}")
+    text = _drop_packages(text, {"shuffle"}, "\\providecommand\\shuffle{{\\mathbin{\\sqcup\\mkern-3mu\\sqcup}}}")
     # bmpsize refuses to load outside pdfTeX, and XeTeX reads bitmap sizes itself.
     text = _drop_packages(text, {"bmpsize"})
     # ifsym is bitmap-only like bbm; papers use it for the envelope of the corresponding author.
