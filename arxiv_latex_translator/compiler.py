@@ -163,7 +163,7 @@ _PDFTEX_DEFINITIONS = (
         f"\\ifdefined\\{name}\\else\\newcount\\{name}\\fi"
         for name in ("pdfinfoomitdate", "pdfsuppressptexinfo", "pdfgentounicode", "pdfadjustspacing", "pdfprotrudechars", "pdfobjcompresslevel")
     )
-    + "\\providecommand\\pdftrailerid[1]{}\n"
+    + "\\providecommand\\pdftrailerid[1]{}\\providecommand\\pdfinfo[1]{}\n"
 )
 # With its .bbl shipped, biblatex does not need Biber; its request file makes Tectonic run Biber anyway.
 _BIBLATEX_HOOK = "\\ifdefined\\AddToHook\\AddToHook{package/biblatex/after}{\\renewcommand\\logrequest[2][]{}}\\fi\n"
@@ -237,6 +237,18 @@ def _convert_eps_figures(directory: Path) -> set[str]:
     return converted
 
 
+def _use_shipped_fonts(text: str, directory: Path) -> str:
+    """Load the paper's own TrueType fonts directly; pdfTeX's font map for them does not exist in XeTeX."""
+
+    def replace(match: re.Match[str]) -> str:
+        for suffix in (".ttf", ".otf"):
+            if (directory / (match.group(2) + suffix)).is_file():
+                return f'{match.group(1)}"[{match.group(2)}{suffix}]"'
+        return match.group(0)
+
+    return re.sub(r"(<->\s*)([\w./-]+)(?=\s*\})", replace, text)
+
+
 def _use_converted_figures(text: str, converted: set[str]) -> str:
     def replace(match: re.Match[str]) -> str:
         if match.group(1).rsplit("/", 1)[-1] + match.group(2) not in converted:
@@ -250,7 +262,7 @@ def _prepare_for_xelatex(root: Path) -> None:
     """Adjust pdfTeX-specific source so it compiles with XeLaTeX or Tectonic."""
 
     # The paper's own classes and packages can set \pdfoutput or load hyperref with [pdftex] too.
-    others = (candidate for pattern in ("*.tex", "*.cls", "*.sty") for candidate in root.parent.rglob(pattern))
+    others = (candidate for pattern in ("*.tex", "*.cls", "*.sty", "*.fd") for candidate in root.parent.rglob(pattern))
     converted = _convert_eps_figures(root.parent)
     for path in [root, *sorted(candidate for candidate in others if candidate != root)]:
         # .tex files are already UTF-8; latin-1 round-trips the bytes of shipped .cls/.sty exactly.
@@ -258,6 +270,7 @@ def _prepare_for_xelatex(root: Path) -> None:
         text = path.read_text(encoding=encoding, errors="replace")
         updated = _modernize_documentstyle(text) if path == root else text
         updated = _replace_unsupported_packages(_PDFTEX_SETTING_RE.sub("", _drop_driver_options(updated)))
+        updated = _use_shipped_fonts(updated, root.parent)
         if path.suffix == ".tex":
             # The px unit is pdfTeX-only; there 1px equals 1bp.
             updated = _letters_to_commands(_use_converted_figures(updated, converted))

@@ -742,3 +742,13 @@ def test_option_lists_are_protected() -> None:
 def test_environment_after_a_definition_on_the_same_line_is_protected() -> None:
     text = "\\providecommand{\\href}[2]{#2}\\begin{thebibliography}{9}\n\\bibitem{a} Some Title\n\\end{thebibliography}\nText"
     assert _translatable(text).strip() == "Text"
+
+
+def test_unbraced_input_and_bibliography_options_are_protected() -> None:
+    assert _translatable("\\input math/macros.tex\n\\printbibliography[title={References}]").strip() == ""
+
+
+def test_removing_a_comment_keeps_the_paragraph_break_after_it() -> None:
+    assert strip_latex_comments("first % note\n\nsecond") == "first \n\nsecond"
+    assert strip_latex_comments("first\n% note\nsecond") == "first\nsecond"
+    assert strip_latex_comments("first%\nsecond") == "firstsecond"

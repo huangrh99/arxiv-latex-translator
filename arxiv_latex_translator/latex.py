@@ -191,6 +191,8 @@ CONFIG_COMMANDS = {
     "Crefname",
     "pagestyle",
     "pagenumbering",
+    "printbibliography",
+    "pdfinfo",
     "stepcounter",
     "refstepcounter",
     "usecounter",
@@ -302,6 +304,7 @@ LEADING_ARGUMENT_COMMANDS = {
     "hyperlink": 1,
     "hypertarget": 1,
     "captionof": 1,
+    "fancypagestyle": 1,
     "bibitem": 1,
     "cellcolor": 1,
     "rowcolor": 1,
@@ -494,6 +497,9 @@ def strip_latex_comments(text: str) -> str:
             index = newline + 1
             while index < len(text) and text[index] in " \t":
                 index += 1
+            if text.startswith("\n", index) and "".join(result[-200:]).rpartition("\n")[2].strip():
+                # "text % comment" before an empty line: that line still ends the paragraph.
+                result.append("\n")
             if index < len(text) and text[index].isalpha() and re.search(r"\\[A-Za-z@]+$", "".join(result[-2:])):
                 # The comment ended a control word: \toprule%<newline>Model must not become \topruleModel.
                 result.append(" ")
@@ -800,6 +806,8 @@ def tokenize_latex(text: str) -> list[Token]:
                         cursor += 1
                 if cursor < len(text) and text[cursor] == "{":
                     cursor = _read_balanced(text, cursor)
+                elif command_name == "input":
+                    cursor = re.compile(r"[^\s\\{}]*").match(text, cursor).end()  # \\input file.tex, without braces
                 add("protected", text[index:cursor])
                 index = cursor
                 continue

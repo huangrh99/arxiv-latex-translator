@@ -299,3 +299,18 @@ def test_prepare_handles_remaining_pdftex_leftovers(tmp_path) -> None:
     assert "\\newunicodechar{ū}" in text
     assert "\\vspace{7bp}" in text
     assert "\\bibliography{refs}" not in text
+
+
+def test_prepare_loads_the_papers_own_truetype_fonts(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    (tmp_path / "fonts").mkdir()
+    (tmp_path / "fonts" / "Sans_Rg.ttf").write_bytes(b"x")
+    font = tmp_path / "fonts" / "t1sans.fd"
+    font.write_text("\\DeclareFontShape{T1}{Sans}{m}{n}{<-> fonts/Sans_Rg}{}\n\\DeclareFontShape{T1}{Sans}{b}{n}{<-> cmr10}{}\n")
+    root = tmp_path / "main.tex"
+    root.write_text("\\documentclass{article}\n\\pdfinfo{/Author (A)}\n")
+    _prepare_for_xelatex(root)
+    assert '{<-> "[fonts/Sans_Rg.ttf]"}' in font.read_text()
+    assert "{<-> cmr10}" in font.read_text()
+    assert "\\providecommand\\pdfinfo[1]{}" in root.read_text()
