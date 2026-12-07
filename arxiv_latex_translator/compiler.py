@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -154,9 +155,49 @@ _CJK_REPLACEMENT = (
 )
 
 
+# With its .bbl shipped, biblatex does not need Biber; its request file makes Tectonic run Biber anyway.
+_BIBLATEX_HOOK = "\\ifdefined\\AddToHook\\AddToHook{package/biblatex/after}{\\renewcommand\\logrequest[2][]{}}\\fi\n"
+
+
+def _use_bibtex_for_biblatex(text: str) -> str:
+    return re.sub(r"(\bbackend\s*=\s*)biber\b", r"\1bibtex", text)
+
+
+_ACCENT_COMMANDS = {
+    "\u0300": "`", "\u0301": "'", "\u0302": "^", "\u0303": "~", "\u0304": "=", "\u0306": "u", "\u0307": ".",
+    "\u0308": '"', "\u030a": "r", "\u030b": "H", "\u030c": "v", "\u0323": "d", "\u0326": "c", "\u0327": "c", "\u0328": "k",
+}  # fmt: skip
+_SPECIAL_LETTERS = {
+    "\u0131": "{\\i}", "\u0141": "{\\L}", "\u0142": "{\\l}", "\u0152": "{\\OE}", "\u0153": "{\\oe}",
+    "\u2010": "-", "\u2011": "-", "\u2020": "{\\dag}", "\u2021": "{\\ddag}",
+}  # fmt: skip
+_KEY_OR_LETTER_RE = re.compile(
+    r"\\(?:\w*cite\w*|\w*ref|label|bibitem|includegraphics|input|include)\*?(?:\[[^\]]*\])*\{[^{}]*\}|[\u0100-\u024f\u2010\u2011\u2020\u2021]"
+)
+
+
+def _letters_to_commands(text: str) -> str:
+    """Write accented letters as LaTeX commands: pdfTeX-era 8-bit fonts have no glyph for them under XeTeX."""
+
+    def replace(match: re.Match[str]) -> str:
+        char = match.group(0)
+        if len(char) > 1:
+            return char
+        if char in _SPECIAL_LETTERS:
+            return _SPECIAL_LETTERS[char]
+        parts = unicodedata.normalize("NFD", char)
+        if len(parts) == 2 and parts[1] in _ACCENT_COMMANDS:
+            return f"{{\\{_ACCENT_COMMANDS[parts[1]]}{{{parts[0]}}}}}"
+        return char
+
+    return _KEY_OR_LETTER_RE.sub(replace, text)
+
+
 def _replace_unsupported_packages(text: str) -> str:
     # XeTeX reads UTF-8 natively, and refuses other input encodings.
     text = _drop_packages(text, {"inputenc"})
+    # Old ACL styles abort when this patch does not fit the current LaTeX, which no longer needs it.
+    text = text.replace("{\\errmessage{\\noexpand patch failed}}", "{}")
     text = _drop_packages(text, {"bbm"}, _BBM_REPLACEMENT)
     text = _drop_packages(text, {"CJK", "CJKutf8"}, _CJK_REPLACEMENT)
     return text
@@ -209,7 +250,12 @@ def _prepare_for_xelatex(root: Path) -> None:
         updated = _replace_unsupported_packages(_PDFTEX_SETTING_RE.sub("", _drop_driver_options(updated)))
         if path.suffix == ".tex":
             # The px unit is pdfTeX-only; there 1px equals 1bp.
-            updated = re.sub(r"(=\s*\d*\.?\d+)\s*px\b", r"\1bp", _use_converted_figures(updated, converted))
+            updated = _letters_to_commands(_use_converted_figures(updated, converted))
+            updated = re.sub(
+                r"\\includegraphics\*?\s*\[[^\]]*\]", lambda match: re.sub(r"(\d)px\b", r"\1bp", match.group(0)), updated
+            )
+            if not root.with_suffix(".bbl").is_file():
+                updated = _use_bibtex_for_biblatex(updated)
             updated = _use_prebuilt_bibliography(root, updated)
         if path == root and _MICROTYPE_HOOK not in updated:
             match = re.search(r"\\documentclass\b", updated)
@@ -217,6 +263,8 @@ def _prepare_for_xelatex(root: Path) -> None:
                 # microtype may be loaded by the class itself, so register the hook before
                 # \\documentclass; its letterspacing and \\DisableLigatures only work with pdfTeX.
                 updated = updated[: match.start()] + _MICROTYPE_HOOK + updated[match.start() :]
+            if root.with_suffix(".bbl").is_file() and _BIBLATEX_HOOK not in updated:
+                updated = updated.replace("\\documentclass", _BIBLATEX_HOOK + "\\documentclass", 1)
         if path == root:
             updated = _pass_package_options(updated)
         if updated != text:
@@ -227,15 +275,22 @@ def _prepare_for_xelatex(root: Path) -> None:
         updated = re.sub(r"(?<=\s)and(?:\s+and)+(?=\s)", "and", text)
         if updated != text:
             path.write_text(updated, encoding="latin-1")
+    for path in (candidate for pattern in ("*.bib", "*.bbl") for candidate in root.parent.rglob(pattern)):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        updated = _letters_to_commands(text)
+        if updated != text:
+            path.write_text(updated, encoding="utf-8")
 
 
 def _ensure_cjk_support(root: Path) -> bool:
     text = root.read_text(encoding="utf-8", errors="replace")
     source_files = [root, *sorted(path for path in root.parent.rglob("*.tex") if path != root)]
-    has_cjk = any(
-        re.search(r"[\u3400-\u9fff]", path.read_text(encoding="utf-8", errors="replace"))
-        for path in source_files
-    )
+    texts = [path.read_text(encoding="utf-8", errors="replace") for path in source_files]
+    has_cjk = any(re.search(r"[\u3400-\u9fff]", source) for source in texts)
+    has_hangul = any(re.search(r"[\uac00-\ud7a3]", source) for source in texts)
     if not has_cjk:
         return False
     has_ctex = bool(re.search(r"\\usepackage(?:\[[^]]*\])?\{ctex\}", text) or re.search(r"\\documentclass(?:\[[^]]*\])?\{ctex", text))
@@ -245,7 +300,10 @@ def _ensure_cjk_support(root: Path) -> bool:
         match = re.search(r"\\documentclass(?:\[[^]]*\])?\{[^}]+\}", updated)
         if not match:
             raise RuntimeError("包含中文内容但找不到 documentclass，无法注入 CJK 支持")
-        support = "\n\\usepackage{xeCJK}\n\\setCJKmainfont{Songti SC}\n"
+        # Font packages such as XCharter set default font features that make Songti SC impossible to find.
+        support = "\n\\usepackage{xeCJK}\n\\defaultfontfeatures{}\n\\setCJKmainfont{Songti SC}\n"
+        if has_hangul:
+            support += "\\xeCJKsetup{AutoFallBack=true}\\setCJKfallbackfamilyfont{rm}{Apple SD Gothic Neo}\n"
         updated = updated[: match.end()] + support + updated[match.end() :]
     elif not has_ctex and "\\setCJKmainfont" not in updated:
         match = re.search(r"\\usepackage(?:\[[^]]*\])?\{xeCJK\}", updated)

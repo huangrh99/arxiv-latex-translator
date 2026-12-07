@@ -98,7 +98,8 @@ def inspect_build(root: Path, *, since: float | None = None) -> list[BuildIssue]
             )
         )
 
-    glyphs = re.findall(r"Missing character: There is no (.+?) (?:\(U\+[0-9A-F]+\) )?in font", log)
+    # nullfont only swallows stray text inside drawings such as TikZ, which is not meant to print.
+    glyphs = re.findall(r"Missing character: There is no (.+?) (?:\(U\+[0-9A-F]+\) )?in font (?!nullfont)", log)
     if glyphs:
         issues.append(
             BuildIssue(

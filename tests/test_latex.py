@@ -725,3 +725,20 @@ def test_toggle_names_are_protected() -> None:
     tokens = tokenize_latex("\\iftoggle{arxiv}{Long text}{Short}")
     assert all("arxiv" not in token.value for token in tokens if token.kind == "translatable")
     assert any("Long text" in token.value for token in tokens if token.kind == "translatable")
+
+
+def test_equation_shorthands_are_protected() -> None:
+    assert "L(N)" not in _translatable("Text\n\\be\nL(N) = 1\n\\ee\nmore")
+    defined = "\\newcommand{\\startq}{\\begin{align}}\n\\newcommand{\\stopq}{\\end{align}}\nText \\startq L(N) \\stopq more"
+    assert "L(N)" not in _translatable(defined)
+    assert "more" in _translatable(defined)
+
+
+def test_option_lists_are_protected() -> None:
+    assert _translatable("\\mygraphic{file=a.eps,width=130mm}") == ""
+    assert "set x = y to" in _translatable("\\emph{When we set x = y to get a better result, it works}")
+
+
+def test_environment_after_a_definition_on_the_same_line_is_protected() -> None:
+    text = "\\providecommand{\\href}[2]{#2}\\begin{thebibliography}{9}\n\\bibitem{a} Some Title\n\\end{thebibliography}\nText"
+    assert _translatable(text).strip() == "Text"

@@ -264,3 +264,21 @@ def test_documentstyle_becomes_documentclass() -> None:
         _modernize_documentstyle("\\documentstyle[12pt,epsf]{article}\n\\begin{document}")
         == "\\documentclass[12pt]{article}\n\\usepackage{epsf}\n\\begin{document}"
     )
+
+
+def test_prepare_avoids_biber_and_replaces_letters_missing_from_old_fonts(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    source = "\\documentclass{article}\n\\usepackage[backend=biber]{biblatex}\n\\begin{document}\nHăț \\cite{Hă}\n\\includegraphics[trim={366px 288px 2px 0px}]{a}\\end{document}"
+    root.write_text(source, encoding="utf-8")
+    _prepare_for_xelatex(root)
+    text = root.read_text(encoding="utf-8")
+    assert "backend=bibtex" in text
+    assert "H{\\u{a}}{\\c{t}} \\cite{Hă}" in text
+    assert "trim={366bp 288bp 2bp 0bp}" in text
+    root.write_text(source, encoding="utf-8")
+    (tmp_path / "main.bbl").write_text("x", encoding="utf-8")
+    _prepare_for_xelatex(root)
+    text = root.read_text(encoding="utf-8")
+    assert "backend=biber" in text and "\\logrequest" in text

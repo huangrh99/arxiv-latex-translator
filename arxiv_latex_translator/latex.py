@@ -67,6 +67,18 @@ PROTECTED_ENVIRONMENTS = {
     "comment",
     "thebibliography",
     "tikzpicture",
+    "tikzcd",
+    "pgfpicture",
+    "picture",
+    "pspicture",
+    "forest",
+    "tabu",
+    "longtabu",
+    "supertabular",
+    "xltabular",
+    "tblr",
+    "longtblr",
+    "NiceTabular",
 }
 
 # Environments whose content is literal text, where % does not start a comment.
@@ -99,6 +111,16 @@ MATH_ENVIRONMENTS = {
     "multline*",
     "displaymath",
     "math",
+    "eqnarray",
+    "eqnarray*",
+    "flalign",
+    "flalign*",
+    "xalignat",
+    "xalignat*",
+    "IEEEeqnarray",
+    "IEEEeqnarray*",
+    "dmath",
+    "dmath*",
 }
 
 FULL_COMMANDS = {
@@ -169,6 +191,27 @@ CONFIG_COMMANDS = {
     "Crefname",
     "pagestyle",
     "pagenumbering",
+    "stepcounter",
+    "refstepcounter",
+    "usecounter",
+    "counterwithin",
+    "counterwithout",
+    "value",
+    "arabic",
+    "roman",
+    "Roman",
+    "alph",
+    "Alph",
+    "newgeometry",
+    "newtagform",
+    "usetagform",
+    "hyphenation",
+    "lstinputlisting",
+    "verbatiminput",
+    "inputminted",
+    "epsfig",
+    "psfig",
+    "epsfbox",
     "newtoggle",
     "providetoggle",
     "toggletrue",
@@ -259,6 +302,16 @@ LEADING_ARGUMENT_COMMANDS = {
     "hyperlink": 1,
     "hypertarget": 1,
     "captionof": 1,
+    "bibitem": 1,
+    "cellcolor": 1,
+    "rowcolor": 1,
+    "columncolor": 1,
+    "rowcolors": 3,
+    "usefont": 4,
+    "foreignlanguage": 1,
+    "selectlanguage": 1,
+    "makebox": 0,
+    "framebox": 0,
     "iftoggle": 1,
     "ifbool": 1,
     "ifthenelse": 1,
@@ -483,6 +536,8 @@ def _read_macro_definition(text: str, start: int, command_end: int) -> int:
             index += 1
             continue
         if char == "\\":
+            if seen_group and depth == 0 and text.startswith("\\begin{", index):
+                return index  # an environment on the same line is not part of the definition
             escaped = True
             index += 1
             continue
@@ -595,8 +650,43 @@ _ACCENT_RE = re.compile(
 )
 
 
+# Shorthands many papers use for \\begin{equation} ... \\end{equation}, whether or not this file defines them.
+_EQUATION_SHORTHANDS = {"be": "ee", "bea": "eea", "beq": "eeq", "beqa": "eeqa", "beqn": "eeqn", "beqs": "eeqs", "bal": "eal"}
+_SHORTHAND_DEFINITION_RE = re.compile(
+    r"\\(?:(?:re)?newcommand\*?|def|gdef)\s*\{?\s*\\([A-Za-z]+)\s*\}?\s*\{\s*\\(begin|end)\{([A-Za-z]+\*?)\}"
+)
+
+
+def _equation_shorthands(text: str) -> dict[str, set[str]]:
+    """Map each macro that opens a math environment to the macros that close it."""
+
+    pairs = {opening: {closing} for opening, closing in _EQUATION_SHORTHANDS.items()}
+    definitions = _SHORTHAND_DEFINITION_RE.findall(text)
+    for name, kind, environment in definitions:
+        if kind == "begin" and environment in MATH_ENVIRONMENTS:
+            closing = {other for other, other_kind, other_environment in definitions if other_kind == "end" and other_environment == environment}
+            if closing:
+                pairs[name] = pairs.get(name, set()) | closing
+    return pairs
+
+
+def _looks_like_options(inner: str) -> bool:
+    """Whether a group holds key=value options (file=a.eps,width=3cm) rather than prose."""
+
+    if "=" not in inner or len(inner) > 400 or any(char in inner for char in "{}$\n&"):
+        return False
+    for part in inner.split(","):
+        key, separator, value = part.partition("=")
+        if not re.fullmatch(r"\s*[A-Za-z][\w@/.\- ]{0,30}\s*" if separator else r"\s*[\w\- ]{0,20}\s*", key):
+            return False
+        if len(value.split()) > 3:
+            return False
+    return True
+
+
 def tokenize_latex(text: str) -> list[Token]:
     tokens: list[Token] = []
+    shorthands = _equation_shorthands(text)
 
     def add(kind: str, value: str) -> None:
         if not value:
@@ -648,6 +738,12 @@ def tokenize_latex(text: str) -> list[Token]:
                 add("protected", text[index:definition_end])
                 index = definition_end
                 continue
+            if command_name in shorthands:
+                closing = re.compile(r"\\(?:" + "|".join(sorted(shorthands[command_name])) + r")(?![A-Za-z])").search(text, end, end + 5000)
+                if closing:
+                    add("protected", text[index : closing.end()])
+                    index = closing.end()
+                    continue
             if command_name in LEADING_ARGUMENT_COMMANDS:
                 arguments_end = _read_leading_arguments(text, end, LEADING_ARGUMENT_COMMANDS[command_name])
                 add("protected", text[index:arguments_end])
@@ -721,7 +817,7 @@ def tokenize_latex(text: str) -> list[Token]:
         if text[index] in "{[":
             group_end = _read_balanced(text, index, text[index], "}" if text[index] == "{" else "]")
             inner = text[index + 1 : group_end - 1]
-            if _DIMENSION_RE.fullmatch(inner) or _LABEL_KEY_RE.fullmatch(inner):
+            if _DIMENSION_RE.fullmatch(inner) or _LABEL_KEY_RE.fullmatch(inner) or _looks_like_options(inner):
                 # A bare number or length ({4pt}, {0.5\\linewidth}) or a label key passed to a
                 # custom macro ({app:cl_results}) is never prose.
                 add("protected", text[index:group_end])
