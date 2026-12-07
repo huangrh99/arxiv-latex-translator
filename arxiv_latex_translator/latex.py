@@ -191,6 +191,15 @@ CONFIG_COMMANDS = {
     "Crefname",
     "pagestyle",
     "pagenumbering",
+    "setlist",
+    "newlist",
+    "thisfloatsetup",
+    "newboolean",
+    "setboolean",
+    "etocsettagdepth",
+    "DeclareCaptionFont",
+    "DeclareCaptionFormat",
+    "DeclareCaptionLabelFormat",
     "printbibliography",
     "pdfinfo",
     "stepcounter",
@@ -304,6 +313,7 @@ LEADING_ARGUMENT_COMMANDS = {
     "hyperlink": 1,
     "hypertarget": 1,
     "captionof": 1,
+    "floatbox": 1,
     "fancypagestyle": 1,
     "bibitem": 1,
     "cellcolor": 1,
@@ -578,6 +588,8 @@ def _is_key_command(name: str) -> bool:
     """Reference and citation commands (cref, labelcref, nameref, citealp, textcite, ...) take keys, not prose."""
 
     lowered = name.lower()
+    if lowered.endswith(("set", "setup", "style")):
+        return True  # \\forestset, \\floatsetup, ...: options
     return lowered != "href" and ("cite" in lowered or "cref" in lowered or lowered.endswith(("ref", "refrange")))
 
 
@@ -643,6 +655,8 @@ _DIMENSION_RE = re.compile(
 _LENGTH = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:pt|em|ex|mm|cm|in|bp|pc|sp|mu|px|true[a-z]{2}|fil{1,3})(?![A-Za-z])"
 # A number glued to its unit right after a command, with optional = and plus/minus stretch.
 _BARE_DIMENSION_RE = re.compile(rf"[ \t]*=?[ \t]*{_LENGTH}(?:[ \t]+(?:plus|minus)[ \t]+{_LENGTH})*")
+# Table columns passed to a custom macro: {@{}l|cc|r@{}}.
+_COLUMN_SPEC_RE = re.compile(r"(?:[@!>]\{[^{}]*\}|[lcrX|]){2,}")
 _LABEL_KEY_RE = re.compile(r"\s*[A-Za-z]{1,12}:[A-Za-z0-9_:.\-/]+\s*")
 # Bare URLs in prose; trailing sentence punctuation stays outside.
 _URL_RE = re.compile(r"(?:https?://|www\.)[^\s{}\\%$&]*[^\s{}\\%$&.,;:!?)\]]")
@@ -825,7 +839,7 @@ def tokenize_latex(text: str) -> list[Token]:
         if text[index] in "{[":
             group_end = _read_balanced(text, index, text[index], "}" if text[index] == "{" else "]")
             inner = text[index + 1 : group_end - 1]
-            if _DIMENSION_RE.fullmatch(inner) or _LABEL_KEY_RE.fullmatch(inner) or _looks_like_options(inner):
+            if _DIMENSION_RE.fullmatch(inner) or _LABEL_KEY_RE.fullmatch(inner) or _COLUMN_SPEC_RE.fullmatch(inner) or _looks_like_options(inner):
                 # A bare number or length ({4pt}, {0.5\\linewidth}) or a label key passed to a
                 # custom macro ({app:cl_results}) is never prose.
                 add("protected", text[index:group_end])

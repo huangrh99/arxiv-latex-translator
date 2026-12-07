@@ -208,6 +208,10 @@ def _replace_unsupported_packages(text: str) -> str:
     text = _drop_packages(text, {"inputenc"})
     # Old ACL styles abort when this patch does not fit the current LaTeX, which no longer needs it.
     text = text.replace("{\\errmessage{\\noexpand patch failed}}", "{}")
+    # bmpsize refuses to load outside pdfTeX, and XeTeX reads bitmap sizes itself.
+    text = _drop_packages(text, {"bmpsize"})
+    # ifsym is bitmap-only like bbm; papers use it for the envelope of the corresponding author.
+    text = _drop_packages(text, {"ifsym"}, "\\RequirePackage{pifont}\\providecommand\\Letter{\\ding{41}}")
     text = _drop_packages(text, {"bbm"}, _BBM_REPLACEMENT)
     text = _drop_packages(text, {"CJK", "CJKutf8"}, _CJK_REPLACEMENT)
     return text
@@ -307,6 +311,8 @@ def _prepare_for_xelatex(root: Path) -> None:
         except UnicodeDecodeError:
             continue
         updated = _letters_to_commands(text)
+        # Tectonic's biblatex only reads format 3.2 and would drop every reference; 3.3 merely adds fields.
+        updated = re.sub(r"(biblatex bbl format version )3\.\d", r"\g<1>3.2", updated)
         if updated != text:
             path.write_text(updated, encoding="utf-8")
 
@@ -344,10 +350,14 @@ def _ensure_cjk_support(root: Path) -> bool:
     return True
 
 
-def compile_latex(root: Path, artifact_dir: Path) -> CompileResult:
+def compile_latex(root: Path, artifact_dir: Path, *, ignore_errors: bool = False) -> CompileResult:
+    """Compile ``root``; with ``ignore_errors`` (Tectonic only) get a PDF past LaTeX errors, as arXiv itself does."""
+
     _prepare_for_xelatex(root)
     has_cjk = _ensure_cjk_support(root)
     command = compiler_command(root)
+    if ignore_errors and Path(command[0]).name == "tectonic":
+        command[-1:-1] = ["-Z", "continue-on-errors"]
     if has_cjk and "pdflatex" in Path(command[0]).name.lower():
         raise RuntimeError("包含中文内容时需要使用 XeLaTeX 或 LuaLaTeX 编译器")
     timeout = float(os.environ.get("LATEX_TIMEOUT_SECONDS", "300"))

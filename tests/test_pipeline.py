@@ -544,3 +544,29 @@ def test_restart_during_appendix_keeps_the_job_readable(tmp_path):
     _finished(tmp_path, status="running", translate_appendix=True, appendix_files=["a.tex"])
     job = JobManager(tmp_path / "jobs").get("2401.00001-x")
     assert job.status == "completed" and job.pdf_path and not job.translate_appendix and job.appendix_files
+
+
+def test_unrepairable_errors_are_ignored_only_without_an_earlier_pdf(tmp_path, monkeypatch):
+    import pytest
+
+    from arxiv_latex_translator import pipeline
+    from arxiv_latex_translator.compiler import CompileResult
+
+    monkeypatch.setenv("ARXIV_MAX_COMPILE_REPAIRS", "0")
+    manager, job = _finished(tmp_path, status="running")
+    built = pipeline.Path(job.pdf_path)
+    root = manager.base_dir / job.id / "translated" / "main.tex"
+    root.parent.mkdir()
+    root.write_text("\\documentclass{article}\\begin{document}x\\end{document}")
+
+    def compile_latex(*args, ignore_errors=False):
+        return CompileResult(("x",), 0 if ignore_errors else 1, "", "", built if ignore_errors else None, 0.1)
+
+    monkeypatch.setattr(pipeline, "compile_latex", compile_latex)
+    monkeypatch.setattr(pipeline, "inspect_build", lambda *a, **k: [])
+    with pytest.raises(RuntimeError):
+        manager._compile_and_finish(job, root)
+    job.pdf_path = None
+    manager._compile_and_finish(job, root)
+    assert job.status == "completed" and job.pdf_path == str(built)
+    assert "忽略错误" in job.quality_issues[0]

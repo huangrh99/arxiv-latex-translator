@@ -1029,6 +1029,7 @@ Latest compiler log:
         artifact_dir = job_dir / "artifacts"
         self._update(job, phase="compile", progress=70, message="正在编译中文 PDF", compile_failed=True)
         compile_started = time.time()
+        forced: list[str] = []
         result = compile_latex(translated_root, artifact_dir)
         self._log(log_path, f"compile command: {' '.join(result.command)}")
         self._log(log_path, f"compile returncode: {result.returncode}")
@@ -1038,13 +1039,22 @@ Latest compiler log:
             self._update(job, quality_issues=[])
             if self._start_automatic_compile_repair(job):
                 return
-            raise RuntimeError("LaTeX 编译失败，请查看编译日志")
+            if job.pdf_path and Path(job.pdf_path).is_file():
+                raise RuntimeError("LaTeX 编译失败，请查看编译日志")  # keep the good PDF from before
+            # Nothing left to try: a PDF with some broken spots is more use than none.
+            self._log(log_path, "compile: ignoring errors as a last resort")
+            compile_started = time.time()
+            result = compile_latex(translated_root, artifact_dir, ignore_errors=True)
+            self._log(log_path, result.stderr)
+            if result.returncode != 0 or result.pdf_path is None:
+                raise RuntimeError("LaTeX 编译失败，请查看编译日志")
+            forced = ["LaTeX 有无法自动修复的错误，PDF 是忽略错误后生成的，个别位置可能排版异常"]
 
         # Exit code 0 is not enough: undefined citations or missing glyphs only appear as warnings.
         issues = inspect_build(translated_root, since=compile_started - 1)
         for issue in issues:
             self._log(log_path, f"build check: {issue.kind} ({'blocking' if issue.blocking else 'warning'}): {issue.describe()}")
-        self._update(job, quality_issues=[issue.describe() for issue in issues])
+        self._update(job, quality_issues=forced + [issue.describe() for issue in issues])
         # The PDF exists from here on; a later failure must not lose it.
         self._update(job, pdf_path=str(result.pdf_path))
         if any(issue.blocking for issue in issues) and self._start_automatic_compile_repair(job, quality=True):
