@@ -605,6 +605,8 @@ def _read_arguments(text: str, start: int) -> int:
             cursor = _read_balanced(text, lookahead, "[", "]")
         elif lookahead < len(text) and text[lookahead] == "{":
             cursor = _read_balanced(text, lookahead)
+        elif note := re.compile(r"<[^<>{}\n]{0,80}>(?=[\[{<])").match(text, lookahead):
+            cursor = note.end()  # apacite: \\cite<e.g.>{key}
         else:
             return cursor
 
@@ -657,7 +659,10 @@ _LENGTH = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:pt|em|ex|mm|cm|in|bp|pc|sp|mu|px|true
 _BARE_DIMENSION_RE = re.compile(rf"[ \t]*=?[ \t]*{_LENGTH}(?:[ \t]+(?:plus|minus)[ \t]+{_LENGTH})*")
 # Table columns passed to a custom macro: {@{}l|cc|r@{}}.
 _COLUMN_SPEC_RE = re.compile(r"(?:[@!>]\{[^{}]*\}|[lcrX|]){2,}")
-_LABEL_KEY_RE = re.compile(r"\s*[A-Za-z]{1,12}:[A-Za-z0-9_:.\-/]+\s*")
+# A label key (app:results), a name with digits or underscores (rose700), or a file path.
+_LABEL_KEY_RE = re.compile(
+    r"\s*(?:[A-Za-z]{1,12}:[A-Za-z0-9_:.\-/]+|[A-Za-z]+[\d_]\w*|[\w./\-]+\.(?:png|pdf|jpe?g|eps|svg|tex))\s*"
+)
 # Bare URLs in prose; trailing sentence punctuation stays outside.
 _URL_RE = re.compile(r"(?:https?://|www\.)[^\s{}\\%$&]*[^\s{}\\%$&.,;:!?)\]]")
 

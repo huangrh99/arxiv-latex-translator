@@ -325,3 +325,15 @@ def test_newer_biblatex_bibliography_is_readable(tmp_path) -> None:
     _prepare_for_xelatex(tmp_path / "main.tex")
     assert bbl.read_text() == "% $ biblatex bbl format version 3.2 $\n\\datalist[entry]{nty/global//global/global}\n"
     assert "it's 3--5 \\\\[1bp]" in (tmp_path / "main.tex").read_text(encoding="utf-8")
+
+
+def test_header_paragraphs_and_scattered_xcolor_options(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    root = tmp_path / "main.tex"
+    root.write_text("\\documentclass{article}\n\\fancyhead[R]{\n  a\n % note\n\n  b}\nText\n\nMore", encoding="utf-8")
+    (tmp_path / "preamble.tex").write_text("\\usepackage[table]{xcolor}", encoding="utf-8")
+    _prepare_for_xelatex(root)
+    text = root.read_text(encoding="utf-8")
+    assert "\\fancyhead[R]{\n  a\n  b}\nText\n\nMore" in text
+    assert "\\PassOptionsToPackage{table}{xcolor}" in text

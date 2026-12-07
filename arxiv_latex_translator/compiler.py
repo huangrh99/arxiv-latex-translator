@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from .latex import _read_balanced
+
 
 @dataclass(frozen=True)
 class CompileResult:
@@ -50,6 +52,12 @@ def compiler_command(root: Path) -> list[str]:
 
 
 _DRIVER_OPTIONS = {"pdftex", "dvips", "dvipdfm", "dvipdfmx", "xdvi", "vtex"}
+# arXiv ignores subcaption's complaint about subfigure and subfig; here it would stop the build.
+_SUBCAPTION_HOOK = (
+    "\\ifdefined\\AddToHook\\AddToHook{package/subcaption/before}{\\let\\savedPackageError\\PackageError"
+    "\\expandafter\\let\\expandafter\\PackageError\\csname @gobblethree\\endcsname}"
+    "\\AddToHook{package/subcaption/after}{\\let\\PackageError\\savedPackageError}\\fi\n"
+)
 _MICROTYPE_HOOK = (
     "\\ifdefined\\AddToHook\\AddToHook{package/microtype/after}"
     "{\\microtypesetup{activate=false}\\renewcommand\\DisableLigatures[2][]{}}\\fi\n"
@@ -95,7 +103,7 @@ def _use_prebuilt_bibliography(root: Path, text: str) -> str:
 _FONTSPEC_OPTIONS = "\\PassOptionsToPackage{no-math}{fontspec}\n"
 
 
-def _pass_package_options(text: str) -> str:
+def _pass_package_options(text: str, directory: Path) -> str:
     """Give packages that the class or xeCJK loads first the options they need, before \\documentclass."""
 
     document = re.search(r"\\documentclass\b", text)
@@ -104,7 +112,8 @@ def _pass_package_options(text: str) -> str:
     lines = []
     options = [
         option.strip()
-        for match in re.finditer(r"\\(?:usepackage|RequirePackage)\s*\[([^\]]*)\]\s*\{xcolor\}", text)
+        for source in [text, *(path.read_text(encoding="latin-1") for path in sorted(directory.rglob("*.tex")))]
+        for match in re.finditer(r"\\(?:usepackage|RequirePackage)\s*\[([^\]]*)\]\s*\{xcolor\}", source)
         for option in match.group(1).split(",")
         if option.strip()
     ]
@@ -244,6 +253,19 @@ def _convert_eps_figures(directory: Path) -> set[str]:
     return converted
 
 
+def _join_header_paragraphs(text: str) -> str:
+    """Remove empty lines from header definitions; Tectonic's older fancyhdr stops at them."""
+
+    result, cursor = [], 0
+    for match in re.finditer(r"\\fancy(?:head|foot|hf)\s*(?:\[[^\]]*\])?\s*(?=\{)", text):
+        if match.end() < cursor:
+            continue
+        end = _read_balanced(text, match.end())
+        result += [text[cursor : match.end()], re.sub(r"\n(?:[ \t]*(?:%[^\n]*)?\n)+", "\n", text[match.end() : end])]
+        cursor = end
+    return "".join(result) + text[cursor:]
+
+
 def _use_shipped_fonts(text: str, directory: Path) -> str:
     """Load the paper's own TrueType fonts directly; pdfTeX's font map for them does not exist in XeTeX."""
 
@@ -277,7 +299,7 @@ def _prepare_for_xelatex(root: Path) -> None:
         text = path.read_text(encoding=encoding, errors="replace")
         updated = _modernize_documentstyle(text) if path == root else text
         updated = _replace_unsupported_packages(_PDFTEX_SETTING_RE.sub("", _drop_driver_options(updated)))
-        updated = _use_shipped_fonts(updated, root.parent)
+        updated = _join_header_paragraphs(_use_shipped_fonts(updated, root.parent))
         if path.suffix == ".tex":
             # The px unit is pdfTeX-only; there 1px equals 1bp.
             updated = _letters_to_commands(_use_converted_figures(updated, converted))
@@ -289,7 +311,7 @@ def _prepare_for_xelatex(root: Path) -> None:
                 updated = _use_bibtex_for_biblatex(updated)
             updated = _use_prebuilt_bibliography(root, updated)
         if path == root and _PDFTEX_DEFINITIONS not in updated:
-            updated = updated.replace("\\documentclass", _PDFTEX_DEFINITIONS + "\\documentclass", 1)
+            updated = updated.replace("\\documentclass", _PDFTEX_DEFINITIONS + _SUBCAPTION_HOOK + "\\documentclass", 1)
         if path == root and _MICROTYPE_HOOK not in updated:
             match = re.search(r"\\documentclass\b", updated)
             if match:
@@ -299,7 +321,7 @@ def _prepare_for_xelatex(root: Path) -> None:
             if root.with_suffix(".bbl").is_file() and _BIBLATEX_HOOK not in updated:
                 updated = updated.replace("\\documentclass", _BIBLATEX_HOOK + "\\documentclass", 1)
         if path == root:
-            updated = _pass_package_options(updated)
+            updated = _pass_package_options(updated, root.parent)
         if updated != text:
             path.write_text(updated, encoding=encoding)
     for path in root.parent.rglob("*.bib"):

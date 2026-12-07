@@ -758,3 +758,9 @@ def test_removing_a_comment_keeps_the_paragraph_break_after_it() -> None:
 
 def test_multiline_options_are_protected() -> None:
     assert _translatable("\\lfbox[\n  padding=0pt,\n  border-style=dashed\n]{}").strip() == ""
+
+
+def test_names_paths_and_apacite_keys_are_protected() -> None:
+    assert _translatable("\\boldcolor{rose700}{word}") == "word"
+    assert _translatable("\\icon{figs/logo.png}") == ""
+    assert "key" not in _translatable("text \\cite<e.g.>{key}")
