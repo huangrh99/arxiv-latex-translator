@@ -749,6 +749,8 @@ def test_unbraced_input_and_bibliography_options_are_protected() -> None:
 
 
 def test_removing_a_comment_keeps_the_paragraph_break_after_it() -> None:
+    from arxiv_latex_translator.latex import strip_latex_comments
+
     assert strip_latex_comments("first % note\n\nsecond") == "first \n\nsecond"
     assert strip_latex_comments("first\n% note\nsecond") == "first\nsecond"
     assert strip_latex_comments("first%\nsecond") == "firstsecond"
