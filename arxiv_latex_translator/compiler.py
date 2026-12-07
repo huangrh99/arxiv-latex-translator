@@ -220,6 +220,9 @@ def _replace_unsupported_packages(text: str) -> str:
     text = _drop_packages(text, {"inputenc"})
     # Old ACL styles abort when this patch does not fit the current LaTeX, which no longer needs it.
     text = text.replace("{\\errmessage{\\noexpand patch failed}}", "{}")
+    # The AAAI style accepts nothing but pdfTeX, although it works with XeTeX.
+    text = re.sub(r"\\RequirePDFTeX(?![A-Za-z])", "", text)
+    text = _drop_packages(text, {"shuffle"}, "\\providecommand\\shuffle{\\mathbin{\\sqcup\\mkern-3mu\\sqcup}}")
     # bmpsize refuses to load outside pdfTeX, and XeTeX reads bitmap sizes itself.
     text = _drop_packages(text, {"bmpsize"})
     # ifsym is bitmap-only like bbm; papers use it for the envelope of the corresponding author.
@@ -278,6 +281,24 @@ def _use_shipped_fonts(text: str, directory: Path) -> str:
     return re.sub(r"(<->\s*)([\w./-]+)(?=\s*\})", replace, text)
 
 
+def _add_elsevier_icons(root: Path, text: str) -> None:
+    """Elsevier's cas classes print contact icons that Tectonic does not have; use blank ones."""
+
+    if not re.search(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{cas-(?:sc|dc)\}", text):
+        return
+    gs = _ghostscript()
+    for name in ("email", "url", "facebook", "twitter", "linkedin", "gplus"):
+        icon = root.parent / "thumbnails" / f"cas-{name}.jpeg"
+        if gs is None or icon.exists():
+            continue
+        icon.parent.mkdir(exist_ok=True)
+        command = [gs, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=jpeg", "-g8x8", f"-sOutputFile={icon}", "-c", "showpage"]
+        try:
+            subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return
+
+
 def _use_converted_figures(text: str, converted: set[str]) -> str:
     def replace(match: re.Match[str]) -> str:
         if match.group(1).rsplit("/", 1)[-1] + match.group(2) not in converted:
@@ -293,6 +314,7 @@ def _prepare_for_xelatex(root: Path) -> None:
     # The paper's own classes and packages can set \pdfoutput or load hyperref with [pdftex] too.
     others = (candidate for pattern in ("*.tex", "*.cls", "*.sty", "*.fd") for candidate in root.parent.rglob(pattern))
     converted = _convert_eps_figures(root.parent)
+    _add_elsevier_icons(root, root.read_text(encoding="utf-8", errors="replace"))
     for path in [root, *sorted(candidate for candidate in others if candidate != root)]:
         # .tex files are already UTF-8; latin-1 round-trips the bytes of shipped .cls/.sty exactly.
         encoding = "utf-8" if path.suffix == ".tex" else "latin-1"

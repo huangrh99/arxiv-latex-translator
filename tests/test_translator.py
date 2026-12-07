@@ -337,3 +337,13 @@ def test_header_paragraphs_and_scattered_xcolor_options(tmp_path) -> None:
     text = root.read_text(encoding="utf-8")
     assert "\\fancyhead[R]{\n  a\n  b}\nText\n\nMore" in text
     assert "\\PassOptionsToPackage{table}{xcolor}" in text
+
+
+def test_aaai_style_may_run_under_xetex(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    (tmp_path / "main.tex").write_text("\\documentclass{article}\n\\usepackage{aaai2027}\n")
+    style = tmp_path / "aaai2027.sty"
+    style.write_text("\\RequirePackage{iftex}\n\\RequirePDFTeX\n\\RequirePackage{times}\n")
+    _prepare_for_xelatex(tmp_path / "main.tex")
+    assert "RequirePDFTeX" not in style.read_text() and "{times}" in style.read_text()
