@@ -163,7 +163,7 @@ _PDFTEX_DEFINITIONS = (
         f"\\ifdefined\\{name}\\else\\newcount\\{name}\\fi"
         for name in ("pdfinfoomitdate", "pdfsuppressptexinfo", "pdfgentounicode", "pdfadjustspacing", "pdfprotrudechars", "pdfobjcompresslevel")
     )
-    + "\\providecommand\\pdftrailerid[1]{}\\providecommand\\pdfinfo[1]{}\n"
+    + "\\providecommand\\pdftrailerid[1]{}\\providecommand\\pdfinfo[1]{}\\providecommand\\DeclareUnicodeCharacter[2]{}\n"
 )
 # With its .bbl shipped, biblatex does not need Biber; its request file makes Tectonic run Biber anyway.
 _BIBLATEX_HOOK = "\\ifdefined\\AddToHook\\AddToHook{package/biblatex/after}{\\renewcommand\\logrequest[2][]{}}\\fi\n"
@@ -200,6 +200,9 @@ def _letters_to_commands(text: str) -> str:
             return f"{{\\{_ACCENT_COMMANDS[parts[1]]}{{{parts[0]}}}}}"
         return char
 
+    # Curly apostrophes and dashes inside English words are missing from those fonts too.
+    text = re.sub(r"(?<=[A-Za-z])\u2019(?=[A-Za-z])", "'", text)
+    text = re.sub(r"(?<=[A-Za-z0-9])\u2013(?=[A-Za-z0-9])", "--", text)
     return _KEY_OR_LETTER_RE.sub(replace, text)
 
 
@@ -281,7 +284,7 @@ def _prepare_for_xelatex(root: Path) -> None:
             updated = re.sub(
                 r"\\includegraphics\*?\s*\[[^\]]*\]", lambda match: re.sub(r"(\d)px\b", r"\1bp", match.group(0)), updated
             )
-            updated = re.sub(r"(\{\s*-?\d*\.?\d+)\s*px(?=\s*\})", r"\1bp", updated)
+            updated = re.sub(r"([{\[]\s*-?\d*\.?\d+)\s*px(?=\s*[}\]])", r"\1bp", updated)
             if not root.with_suffix(".bbl").is_file():
                 updated = _use_bibtex_for_biblatex(updated)
             updated = _use_prebuilt_bibliography(root, updated)
@@ -311,8 +314,10 @@ def _prepare_for_xelatex(root: Path) -> None:
         except UnicodeDecodeError:
             continue
         updated = _letters_to_commands(text)
-        # Tectonic's biblatex only reads format 3.2 and would drop every reference; 3.3 merely adds fields.
-        updated = re.sub(r"(biblatex bbl format version )3\.\d", r"\g<1>3.2", updated)
+        if "biblatex bbl format version 3.3" in updated:
+            # Tectonic's biblatex reads format 3.2; 3.3 only adds fields and a longer list name.
+            updated = updated.replace("biblatex bbl format version 3.3", "biblatex bbl format version 3.2")
+            updated = re.sub(r"(\\datalist\[\w+\]\{[^{}]*/global/global)/global\}", r"\1}", updated)
         if updated != text:
             path.write_text(updated, encoding="utf-8")
 

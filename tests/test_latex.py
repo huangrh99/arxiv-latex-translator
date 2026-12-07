@@ -754,3 +754,7 @@ def test_removing_a_comment_keeps_the_paragraph_break_after_it() -> None:
     assert strip_latex_comments("first % note\n\nsecond") == "first \n\nsecond"
     assert strip_latex_comments("first\n% note\nsecond") == "first\nsecond"
     assert strip_latex_comments("first%\nsecond") == "firstsecond"
+
+
+def test_multiline_options_are_protected() -> None:
+    assert _translatable("\\lfbox[\n  padding=0pt,\n  border-style=dashed\n]{}").strip() == ""

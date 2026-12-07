@@ -314,3 +314,14 @@ def test_prepare_loads_the_papers_own_truetype_fonts(tmp_path) -> None:
     assert '{<-> "[fonts/Sans_Rg.ttf]"}' in font.read_text()
     assert "{<-> cmr10}" in font.read_text()
     assert "\\providecommand\\pdfinfo[1]{}" in root.read_text()
+
+
+def test_newer_biblatex_bibliography_is_readable(tmp_path) -> None:
+    from arxiv_latex_translator.compiler import _prepare_for_xelatex
+
+    (tmp_path / "main.tex").write_text("\\documentclass{article}\\begin{document}it’s 3–5 \\\\[1px]\\end{document}", encoding="utf-8")
+    bbl = tmp_path / "main.bbl"
+    bbl.write_text("% $ biblatex bbl format version 3.3 $\n\\datalist[entry]{nty/global//global/global/global}\n")
+    _prepare_for_xelatex(tmp_path / "main.tex")
+    assert bbl.read_text() == "% $ biblatex bbl format version 3.2 $\n\\datalist[entry]{nty/global//global/global}\n"
+    assert "it's 3--5 \\\\[1bp]" in (tmp_path / "main.tex").read_text(encoding="utf-8")

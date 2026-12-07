@@ -693,7 +693,7 @@ def _equation_shorthands(text: str) -> dict[str, set[str]]:
 def _looks_like_options(inner: str) -> bool:
     """Whether a group holds key=value options (file=a.eps,width=3cm) rather than prose."""
 
-    if "=" not in inner or len(inner) > 400 or any(char in inner for char in "{}$\n&"):
+    if "=" not in inner or len(inner) > 400 or any(char in inner for char in "{}$&") or "\n\n" in inner:
         return False
     for part in inner.split(","):
         key, separator, value = part.partition("=")
