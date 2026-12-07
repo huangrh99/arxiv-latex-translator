@@ -170,3 +170,33 @@ def test_log_is_not_cached_and_negative_length_is_rejected(tmp_path: Path) -> No
     connection.putheader("Content-Length", "-1")
     connection.endheaders()
     assert connection.getresponse().status == 400
+
+
+def test_page_preview_is_rendered_once(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+
+    from arxiv_latex_translator import compiler
+
+    runs = []
+
+    def fake_run(command, **kwargs):
+        runs.append(command)
+        if "-dFirstPage=2" in command:
+            output = next(part for part in command if part.startswith("-sOutputFile=")).split("=", 1)[1]
+            Path(output).write_bytes(b"png")
+        return subprocess.CompletedProcess(command, 0, b"", b"")
+
+    monkeypatch.setattr(compiler, "_ghostscript", lambda: "gs")
+    monkeypatch.setattr(compiler.subprocess, "run", fake_run)
+    manager, _ = _completed_job_with_pdf(tmp_path)
+    connection = _serve(manager)
+    for _ in range(2):
+        connection.request("GET", "/api/jobs/2401.12345-pdf/page/2?v=1")
+        response = connection.getresponse()
+        assert response.status == 200 and response.read() == b"png"
+    assert len(runs) == 1
+    for path in ("page/999", "page/0", "page/x"):
+        connection.request("GET", f"/api/jobs/2401.12345-pdf/{path}")
+        response = connection.getresponse()
+        response.read()
+        assert response.status == 404

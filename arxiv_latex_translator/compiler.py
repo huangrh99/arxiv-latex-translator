@@ -364,6 +364,34 @@ def _ghostscript() -> str | None:
     return shutil.which("gs") or next((path for path in ("/opt/homebrew/bin/gs", "/usr/local/bin/gs") if Path(path).is_file()), None)
 
 
+_preview_lock = threading.Lock()
+
+
+def page_preview(pdf_path: Path, page: int) -> Path | None:
+    """Return a small grayscale image of one page, shown while the PDF is still downloading."""
+
+    preview_path = pdf_path.with_name(f"{pdf_path.stem}-page{page}.png")
+    with _preview_lock:
+        source_mtime = int(pdf_path.stat().st_mtime)
+        if preview_path.is_file() and int(preview_path.stat().st_mtime) == source_mtime:
+            return preview_path
+        gs = _ghostscript()
+        if gs is None:
+            return None
+        temporary = preview_path.with_suffix(".tmp.png")
+        command = [gs, "-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-sDEVICE=pnggray", "-r110", "-dTextAlphaBits=2"]
+        command += [f"-dFirstPage={page}", f"-dLastPage={page}", f"-sOutputFile={temporary}", str(pdf_path)]
+        try:
+            completed = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if completed.returncode != 0 or not temporary.is_file():
+            return None
+        os.utime(temporary, (source_mtime, source_mtime))
+        os.replace(temporary, preview_path)
+        return preview_path
+
+
 def view_pdf(pdf_path: Path) -> Path:
     """Return a smaller copy of ``pdf_path`` for in-browser reading, creating it on first use.
 

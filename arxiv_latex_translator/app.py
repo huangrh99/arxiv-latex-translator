@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from .compiler import view_pdf
+from .compiler import page_preview, view_pdf
 from .pipeline import JobManager
 
 
@@ -202,6 +202,15 @@ class TranslatorHandler(BaseHTTPRequestHandler):
             self._json({"jobs": [job.to_dict() for job in jobs], "count": len(jobs)})
             return
         parts = path.split("/")
+        if len(parts) == 6 and parts[1:3] == ["api", "jobs"] and parts[4] == "page" and re.fullmatch(r"[1-9]\d{0,3}", parts[5]):
+            job = self.manager.get(parts[3])
+            pdf_path = Path(job.pdf_path) if job and job.pdf_path else None
+            preview = page_preview(pdf_path, int(parts[5])) if pdf_path and pdf_path.is_file() else None
+            if preview is None:
+                self._json({"error": "没有这一页的预览"}, HTTPStatus.NOT_FOUND)
+            else:
+                self._send_file(preview, "image/png")
+            return
         if len(parts) == 4 and parts[1:3] == ["api", "jobs"]:
             job = self.manager.get(parts[3])
             if job is None:

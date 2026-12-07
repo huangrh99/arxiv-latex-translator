@@ -51,6 +51,9 @@ const STYLE = `
 .pdf-link-layer a { position: absolute; pointer-events: auto; border-radius: 2px; cursor: pointer; }
 .pdf-link-layer a:hover { background: rgba(36, 87, 214, .14); box-shadow: inset 0 -2px 0 rgba(36, 87, 214, .55); }
 .pdf-overlay { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: calc(100% - 32px); padding: 12px 16px; border-radius: 10px; background: rgba(255, 255, 255, .96); box-shadow: 0 8px 30px rgba(23, 32, 51, .16); color: #596579; font-size: 14px; text-align: center; white-space: pre-wrap; z-index: 5; }
+.pdf-overlay.low { top: auto; bottom: 16px; transform: translateX(-50%); }
+.pdf-preview { position: absolute; inset: 0; overflow: auto; text-align: center; background: var(--pdf-bg, #e9edf4); z-index: 3; }
+:root.pdf-night .pdf-preview img { filter: invert(.88) hue-rotate(180deg) contrast(.95); }
 .pdf-overlay.error { color: #b42318; }
 .pdf-overlay[hidden] { display: none; }
 .pdf-progress { height: 3px; margin-top: 8px; border-radius: 3px; background: #e2e7f0; overflow: hidden; }
@@ -126,11 +129,14 @@ function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
 
-const RANGE_CHUNK = 128 * 1024;
+const RANGE_CHUNK = 64 * 1024;
 const PARALLEL_FETCHES = 4;
 const PARALLEL_URGENT = 10;
+const PREFETCH_TAIL = 512 * 1024;
 const PREFETCH_LIMIT = 24 * 1024 * 1024;
 const FETCH_ATTEMPTS = 5;
+const PREVIEW_DPI = 110;
+const PREVIEW_WAIT = 8_000;
 const FETCH_TIMEOUT = 60_000;
 
 const sleep = delay => new Promise(resolve => setTimeout(resolve, delay));
@@ -174,7 +180,7 @@ async function fetchRange(url, begin, end) {
 
 // PDF.js never re-requests a range that failed, so one dropped connection would leave pages blank
 // forever. Reading the ranges here adds retries.
-async function openSource(url, onFailure) {
+async function openSource(url, onFailure, firstPageShown) {
   const head = await fetchRange(url, 0, RANGE_CHUNK);
   const total = Number(head.contentRange.match(/\/(\d+)$/)?.[1]) || 0;
   if (head.status !== 206) return { data: head.bytes };
@@ -186,7 +192,10 @@ async function openSource(url, onFailure) {
   transport.requestDataRange = (begin, end) => {
     blocks.read(begin, end).then(bytes => transport.onDataRange(begin, bytes), onFailure);
   };
-  if (total <= PREFETCH_LIMIT) blocks.prefetch();
+  if (total <= PREFETCH_LIMIT) {
+    blocks.prefetch(total - PREFETCH_TAIL);
+    firstPageShown.then(() => blocks.prefetch(0));
+  }
   return { range: transport, length: total, rangeChunkSize: RANGE_CHUNK, disableStream: true, disableAutoFetch: true };
 }
 
@@ -250,9 +259,11 @@ class BlockLoader {
     return bytes;
   }
 
-  // The file's index and its fonts are at the end, and the first page needs both.
-  prefetch() {
-    for (let index = Math.ceil(this.total / RANGE_CHUNK) - 1; index > 0; index -= 1) this.block(index, false).catch(() => {});
+  // The file's index and its fonts are at the end, and the first page needs both. The rest waits
+  // until a page is visible: on a slow connection it would only compete with that page.
+  prefetch(from) {
+    const start = Math.max(1, Math.floor(from / RANGE_CHUNK));
+    for (let index = Math.ceil(this.total / RANGE_CHUNK) - 1; index >= start; index -= 1) this.block(index, false).catch(() => {});
   }
 }
 
@@ -267,7 +278,9 @@ export function setNightMode(enabled) {
 
 setNightMode(Boolean(readStorage('pdf-viewer-night')));
 
-export async function createPdfViewer(root, source, { label = '', storageKey = '', onPositionChange, onActivate } = {}) {
+export async function createPdfViewer(root, source, { label = '', storageKey = '', onPositionChange, onActivate, previewUrl } = {}) {
+  let pageShown;
+  const firstPageShown = new Promise(resolve => { pageShown = resolve; });
   injectStyle();
   root.replaceChildren();
   root.classList.add('pdf-viewer');
@@ -339,6 +352,27 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
     again.textContent = '重新加载';
     again.addEventListener('click', () => window.location.reload());
     overlay.append(again);
+  }
+
+  // A picture of the page is far smaller than the PDF data the page needs, so on a slow connection
+  // it goes first and is readable while the PDF loads.
+  function showPreview(url) {
+    const preview = element('div', 'pdf-preview');
+    const image = element('img', '', { alt: '' });
+    preview.append(image);
+    firstPageShown.then(() => preview.remove());
+    return Promise.race([sleep(PREVIEW_WAIT), new Promise(resolve => {
+      image.onload = () => {
+        const fit = Math.min(stageSize().width, (image.naturalWidth * 72 / PREVIEW_DPI) * MAX_FIT_SCALE);
+        image.style.cssText = `width:${fit}px;margin:${STAGE_PADDING}px 0`;
+        if (!views.some(view => view.canvas)) body.append(preview);
+        overlay.classList.add('low');
+        overlayText.textContent = '先显示预览图，正在加载可操作的 PDF…';
+        resolve();
+      };
+      image.onerror = resolve;
+      image.src = url;
+    })]);
   }
 
   function flash(message) {
@@ -519,6 +553,7 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
       view.canvas = canvas;
       view.renderedScale = renderScale;
       view.element.classList.add('rendered');
+      pageShown();
       view.task = null;
 
       view.textContent ??= await page.getTextContent();
@@ -721,8 +756,9 @@ export async function createPdfViewer(root, source, { label = '', storageKey = '
   }).observe(stage);
 
   try {
+    if (previewUrl) await showPreview(previewUrl(saved?.page || 1));
     const loadingTask = pdfjsLib.getDocument({
-      ...await openSource(source, error => showError(error)),
+      ...await openSource(source, error => showError(error), firstPageShown),
       withCredentials: false,
       cMapUrl: `${PDFJS_ASSETS_URL}/cmaps/`,
       cMapPacked: true,

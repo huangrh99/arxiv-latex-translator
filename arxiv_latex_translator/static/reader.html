@@ -49,10 +49,10 @@
       <div id="notice" class="notice">正在读取任务…</div>
       <div id="pdf-viewer" hidden></div>
     </main>
-    <script src="config.js?v=20261207b"></script>
-    <script src="formatters.js?v=20261207b"></script>
+    <script src="config.js?v=20261207c"></script>
+    <script src="formatters.js?v=20261207c"></script>
     <script type="module">
-      import { createPdfViewer } from './pdf-viewer.js?v=20261207b';
+      import { createPdfViewer } from './pdf-viewer.js?v=20261207c';
 
       const params = new URLSearchParams(window.location.search);
       const jobId = params.get('job') || '';
@@ -141,7 +141,7 @@
           setupAppendix(job);
           notice.hidden = true;
           viewerRoot.hidden = false;
-          viewer = await createPdfViewer(viewerRoot, apiUrl(`${job.view_pdf_url || job.pdf_url}?v=${job.updated_at || ''}`), { storageKey: `${job.id}:translated` });
+          viewer = await createPdfViewer(viewerRoot, apiUrl(`${job.view_pdf_url || job.pdf_url}?v=${job.updated_at || ''}`), { storageKey: `${job.id}:translated`, previewUrl: page => apiUrl(`/api/jobs/${job.id}/page/${page}?v=${job.updated_at || ''}`) });
           viewer.focus();
         } catch (error) {
           showNotice(`无法读取任务：${error.message}`, true);
