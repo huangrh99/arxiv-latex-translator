@@ -127,6 +127,9 @@ function clamp(value, min, max) {
 }
 
 const RANGE_CHUNK = 128 * 1024;
+const PARALLEL_FETCHES = 4;
+const PARALLEL_URGENT = 10;
+const PREFETCH_LIMIT = 24 * 1024 * 1024;
 const FETCH_ATTEMPTS = 5;
 const FETCH_TIMEOUT = 60_000;
 
@@ -178,15 +181,79 @@ async function openSource(url, onFailure) {
   // The server does not reveal the size (no CORS access to Content-Range): let PDF.js load the file.
   if (!total) return { url };
   if (head.bytes.length >= total) return { data: head.bytes };
-  const transport = new pdfjsLib.PDFDataRangeTransport(total, head.bytes);
+  const blocks = new BlockLoader(url, total, head.bytes);
+  const transport = new pdfjsLib.PDFDataRangeTransport(total, head.bytes.slice());
   transport.requestDataRange = (begin, end) => {
-    fetchRange(url, begin, end).then(
-      ({ status, bytes }) => transport.onDataRange(begin, status === 206 ? bytes : bytes.slice(begin, end)),
-      onFailure,
-    );
+    blocks.read(begin, end).then(bytes => transport.onDataRange(begin, bytes), onFailure);
   };
-  // Pages load on demand; PDF.js reads the rest in the background.
-  return { range: transport, length: total, rangeChunkSize: RANGE_CHUNK, disableStream: true };
+  if (total <= PREFETCH_LIMIT) blocks.prefetch();
+  return { range: transport, length: total, rangeChunkSize: RANGE_CHUNK, disableStream: true, disableAutoFetch: true };
+}
+
+// PDF.js asks for one piece after another, so on a connection with a long round trip most of the
+// time is spent waiting. Loading several blocks at once uses the bandwidth; blocks PDF.js is
+// waiting for go first.
+class BlockLoader {
+  constructor(url, total, head) {
+    this.url = url;
+    this.total = total;
+    this.blocks = new Map([[0, { promise: Promise.resolve(head) }]]);
+    this.queue = [];
+    this.active = 0;
+  }
+
+  block(index, urgent) {
+    let block = this.blocks.get(index);
+    if (!block) {
+      block = { index };
+      block.promise = new Promise((resolve, reject) => Object.assign(block, { resolve, reject }));
+      block.promise.catch(() => this.blocks.delete(index));
+      this.blocks.set(index, block);
+      this.queue.push(block);
+    }
+    const position = urgent ? this.queue.indexOf(block) : -1;
+    if (position >= 0) {
+      block.urgent = true;
+      this.queue.unshift(...this.queue.splice(position, 1));
+    }
+    this.run();
+    return block.promise;
+  }
+
+  run() {
+    // Waiting blocks may use extra requests, so a running prefetch never delays them.
+    while (this.queue.length && this.active < (this.queue[0].urgent ? PARALLEL_URGENT : PARALLEL_FETCHES)) {
+      const block = this.queue.shift();
+      const begin = block.index * RANGE_CHUNK;
+      const end = Math.min(begin + RANGE_CHUNK, this.total);
+      this.active += 1;
+      fetchRange(this.url, begin, end)
+        .then(({ status, bytes }) => (status === 206 ? bytes : bytes.slice(begin, end)))
+        .then(block.resolve, block.reject)
+        .finally(() => { this.active -= 1; this.run(); });
+    }
+  }
+
+  async read(begin, end) {
+    const first = Math.floor(begin / RANGE_CHUNK);
+    const last = Math.floor((Math.min(end, this.total) - 1) / RANGE_CHUNK);
+    const indexes = Array.from({ length: last - first + 1 }, (_, offset) => first + offset);
+    // Urgent blocks are put in front one by one, so start with the last to keep their order.
+    const parts = (await Promise.all([...indexes].reverse().map(index => this.block(index, true)))).reverse();
+    const bytes = new Uint8Array(Math.min(end, this.total) - begin);
+    parts.forEach((part, offset) => {
+      const start = indexes[offset] * RANGE_CHUNK;
+      const from = Math.max(begin, start);
+      const to = Math.min(end, start + part.length);
+      bytes.set(part.subarray(from - start, to - start), from - begin);
+    });
+    return bytes;
+  }
+
+  // The file's index and its fonts are at the end, and the first page needs both.
+  prefetch() {
+    for (let index = Math.ceil(this.total / RANGE_CHUNK) - 1; index > 0; index -= 1) this.block(index, false).catch(() => {});
+  }
 }
 
 function isCancelled(error) {
