@@ -160,9 +160,21 @@ class JobManager:
                 if not re.fullmatch(r"[A-Za-z0-9._-]+", job.id):
                     raise ValueError("任务 ID 无效")
                 base = self.base_dir.resolve()
-                for path_value in (job.pdf_path, job.source_path, job.log_path):
-                    if path_value and base not in Path(path_value).resolve().parents:
+                paths_moved = False
+                for field in ("pdf_path", "source_path", "log_path"):
+                    path_value = getattr(job, field)
+                    if not path_value or base in Path(path_value).resolve().parents:
+                        continue
+                    # The data directory was moved: re-anchor the part below the job's own directory.
+                    parts = Path(path_value).parts
+                    if job.id not in parts:
                         raise ValueError("任务记录包含工作目录之外的路径")
+                    tail = parts[len(parts) - parts[::-1].index(job.id):]
+                    moved = path.parent.joinpath(*tail)
+                    if base not in moved.resolve().parents:
+                        raise ValueError("任务记录包含工作目录之外的路径")
+                    setattr(job, field, str(moved))
+                    paths_moved = True
                 if not job.pricing_model:
                     job.pricing_model = configured_pricing_model()
                 timing_changed = False
@@ -189,7 +201,7 @@ class JobManager:
                     job.message = "服务重启导致任务中断"
                     job.error = "服务重启后任务未能恢复，请重试"
                 self._jobs[job.id] = job
-                if job.status == "failed" or timing_changed:
+                if job.status == "failed" or timing_changed or paths_moved:
                     self._persist(job, touch=False)
             except (OSError, ValueError, TypeError):
                 continue

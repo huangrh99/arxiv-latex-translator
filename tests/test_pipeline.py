@@ -22,6 +22,35 @@ def test_completed_job_paths_survive_restart_without_api_leak(tmp_path: Path) ->
     assert reloaded.to_dict()["original_pdf_url"] == "https://arxiv.org/pdf/2401.12345"
 
 
+def test_jobs_survive_moving_the_data_directory(tmp_path: Path) -> None:
+    old_dir = tmp_path / "internal" / "jobs"
+    manager = JobManager(old_dir)
+    job = Job(id="job-1", source="2401.12345", arxiv_id="2401.12345", status="completed")
+    job.pdf_path = str(old_dir / "job-1" / "artifacts" / "translated.pdf")
+    job.log_path = str(old_dir / "job-1" / "job.log")
+    manager._jobs[job.id] = job
+    manager._persist(job)
+    new_dir = tmp_path / "external" / "jobs"
+    new_dir.parent.mkdir()
+    old_dir.rename(new_dir)
+
+    reloaded = JobManager(new_dir).get("job-1")
+    assert reloaded is not None
+    assert reloaded.pdf_path == str(new_dir / "job-1" / "artifacts" / "translated.pdf")
+    assert reloaded.log_path == str(new_dir / "job-1" / "job.log")
+    assert JobManager(new_dir).get("job-1").pdf_path == reloaded.pdf_path
+
+
+def test_job_record_pointing_outside_its_own_directory_is_rejected(tmp_path: Path) -> None:
+    jobs = tmp_path / "jobs"
+    manager = JobManager(jobs)
+    job = Job(id="job-1", source="2401.12345", arxiv_id="2401.12345", status="completed")
+    job.pdf_path = str(tmp_path / "elsewhere" / "secret.pdf")
+    manager._jobs[job.id] = job
+    manager._persist(job)
+    assert JobManager(jobs).get("job-1") is None
+
+
 def test_token_usage_fields_survive_restart(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("CODEX_MODEL", "gpt-6.2-sol")
     manager = JobManager(tmp_path / "jobs")
