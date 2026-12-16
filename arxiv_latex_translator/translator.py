@@ -6,6 +6,7 @@ import os
 import json
 import shlex
 import subprocess
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Sequence
@@ -184,6 +185,21 @@ def _extract_json_result(output: str) -> tuple[str | None, TokenUsage]:
     return (messages[-1] if messages else None), usage
 
 
+_codex_slots_lock = threading.Lock()
+_codex_slots: tuple[int, threading.BoundedSemaphore] | None = None
+
+
+def _codex_call_slots() -> threading.BoundedSemaphore:
+    """One limit on simultaneous Codex calls for the whole service, shared by every paper."""
+
+    global _codex_slots
+    limit = max(1, int(os.environ.get("CODEX_MAX_CONCURRENT_CALLS", "6")))
+    with _codex_slots_lock:
+        if _codex_slots is None or _codex_slots[0] != limit:
+            _codex_slots = (limit, threading.BoundedSemaphore(limit))
+        return _codex_slots[1]
+
+
 class CodexCliTranslator:
     """Run Codex CLI in non-interactive, read-only mode."""
 
@@ -203,17 +219,18 @@ class CodexCliTranslator:
     def _run(self, command: list[str], prompt: str, *, cwd: Path | None) -> str:
         run_cwd = cwd or self.config.workdir
         try:
-            result = self.runner(
-                command,
-                input=prompt,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                capture_output=True,
-                cwd=str(run_cwd) if run_cwd else None,
-                timeout=self.config.timeout_seconds,
-                check=False,
-            )
+            with _codex_call_slots():
+                result = self.runner(
+                    command,
+                    input=prompt,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    capture_output=True,
+                    cwd=str(run_cwd) if run_cwd else None,
+                    timeout=self.config.timeout_seconds,
+                    check=False,
+                )
         except subprocess.TimeoutExpired as exc:
             raise TranslationError(f"Codex CLI 超时（{self.config.timeout_seconds:.0f} 秒）") from exc
         except OSError as exc:

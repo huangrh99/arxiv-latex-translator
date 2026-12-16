@@ -52,6 +52,32 @@ def test_codex_adapter_uses_injected_runner() -> None:
     assert translator.total_usage.total_tokens == 19
 
 
+def test_codex_calls_share_one_limit_across_jobs(monkeypatch) -> None:
+    import threading
+    import time
+
+    monkeypatch.setenv("CODEX_MAX_CONCURRENT_CALLS", "2")
+    lock = threading.Lock()
+    running = {"now": 0, "peak": 0}
+
+    def runner(command, **kwargs):
+        with lock:
+            running["now"] += 1
+            running["peak"] = max(running["peak"], running["now"])
+        time.sleep(0.05)
+        with lock:
+            running["now"] -= 1
+        return subprocess.CompletedProcess(command, 0, '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n', "")
+
+    # Separate translators stand for separate jobs translating at the same time.
+    threads = [threading.Thread(target=CodexCliTranslator(CodexConfig(), runner=runner).translate, args=("p",)) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert running["peak"] == 2
+
+
 def test_codex_failure_summarizes_nested_json_error() -> None:
     output = '{"type":"turn.failed","error":{"message":"{\\"detail\\":\\"model unavailable\\",\\"error\\":{\\"message\\":\\"Selected model is at capacity.\\"}}"}}'
     assert _summarize_cli_failure(output) == "Selected model is at capacity."

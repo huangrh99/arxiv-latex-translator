@@ -117,7 +117,8 @@ class JobManager:
         }
         self._codex_probe_at = 0.0
         self._codex_probe_lock = threading.Lock()
-        self._semaphore = threading.Semaphore(int(os.environ.get("ARXIV_MAX_CONCURRENT_JOBS", "1")))
+        # Papers run side by side; the shared Codex call limit in translator.py keeps the account within its rate limits.
+        self._semaphore = threading.Semaphore(int(os.environ.get("ARXIV_MAX_CONCURRENT_JOBS", "8")))
         self._load_jobs()
 
     def start_title_backfill(self) -> None:

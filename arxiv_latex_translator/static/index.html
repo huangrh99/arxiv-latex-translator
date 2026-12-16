@@ -129,8 +129,8 @@
         </section>
       </div>
     </main>
-    <script src="config.js?v=20261207c"></script>
-    <script src="formatters.js?v=20261207c"></script>
+    <script src="config.js?v=20261216a"></script>
+    <script src="formatters.js?v=20261216a"></script>
     <script>
       const form = document.getElementById('job-form');
       const button = document.getElementById('submit');
@@ -317,12 +317,21 @@
           const displayId = job.display_arxiv_id || job.arxiv_id;
           const pendingAppendix = typeof window.arxivPendingAppendixCount === 'function' ? window.arxivPendingAppendixCount(job) : 0;
           const appendixAction = pendingAppendix ? `<button class="appendix-button history-appendix" data-appendix-job-id="${escapeHtml(job.id)}" type="button">继续翻译 Appendix（${pendingAppendix} 个文件）</button>` : '';
+          const active = job.status === 'running' || job.status === 'queued';
+          const progress = active ? `<div class="history-meta">${Math.max(0, Math.min(100, Number(job.progress) || 0))}% · ${escapeHtml(job.message || '')}</div>` : '';
           const readLinks = job.pdf_url ? `<div class="history-actions">${appendixAction}<a href="${escapeHtml(`compare.html?job=${encodeURIComponent(job.id)}`)}" target="_blank">翻译阅读</a></div>` : '';
-          return `<div class="history-item" role="button" tabindex="0" data-job-id="${escapeHtml(job.id)}"><div class="history-main"><span class="history-id">${escapeHtml(job.title || displayId)}</span><span class="history-status">${historyStatus(job)}</span></div>${job.title ? `<div class="history-arxiv-id">arXiv ${escapeHtml(displayId)}</div>` : ''}<div class="history-meta">${escapeHtml(updated)}${tokens}</div>${readLinks}</div>`;
+          return `<div class="history-item" role="button" tabindex="0" data-job-id="${escapeHtml(job.id)}"><div class="history-main"><span class="history-id">${escapeHtml(job.title || displayId)}</span><span class="history-status">${historyStatus(job)}</span></div>${job.title ? `<div class="history-arxiv-id">arXiv ${escapeHtml(displayId)}</div>` : ''}<div class="history-meta">${escapeHtml(updated)}${tokens}</div>${progress}${readLinks}</div>`;
         }).join('');
       }
 
       let historyRequest = 0;
+      let historyRefresh;
+      // Several papers can translate at once: keep the list's progress current while any is active.
+      function refreshHistoryWhileActive(jobs) {
+        clearTimeout(historyRefresh);
+        if (jobs.some(job => job.status === 'running' || job.status === 'queued')) historyRefresh = setTimeout(loadHistory, 5000);
+      }
+
       async function loadHistory() {
         const requestId = ++historyRequest;
         try {
@@ -335,6 +344,7 @@
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
           if (requestId !== historyRequest) return;
+          refreshHistoryWhileActive(data.jobs || []);
           try {
             renderHistory(data.jobs || []);
           } catch (renderError) {
@@ -377,12 +387,10 @@
         if (job.status !== 'completed' && job.status !== 'failed') links.innerHTML = '';
         if (job.status === 'completed') {
           links.innerHTML = resultLinks(job);
-          button.disabled = false;
           clearTimeout(timer);
           loadHistory();
         } else if (job.status === 'failed') {
           links.innerHTML = `${retryLink(job)}${job.log_url ? `<a href="${escapeHtml(apiUrl(job.log_url))}" target="_blank">查看日志</a>` : ''}`;
-          button.disabled = false;
           clearTimeout(timer);
           loadHistory();
         }
@@ -449,8 +457,14 @@
           button.disabled = false;
           return;
         }
+        // The paper translates on the server: free the form at once so the next one can be submitted.
+        button.disabled = false;
+        const sourceInput = document.getElementById('source');
+        sourceInput.value = '';
+        sourceInput.focus();
         watchedJobId = job.id;
         showJob(job);
+        loadHistory();
         if (job.status !== 'completed' && job.status !== 'failed') watchJob(job.id);
       });
 

@@ -22,6 +22,29 @@ def test_completed_job_paths_survive_restart_without_api_leak(tmp_path: Path) ->
     assert reloaded.to_dict()["original_pdf_url"] == "https://arxiv.org/pdf/2401.12345"
 
 
+def test_several_papers_translate_at_once_by_default(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    monkeypatch.delenv("ARXIV_MAX_CONCURRENT_JOBS", raising=False)
+    manager = JobManager(tmp_path / "jobs")
+    started = threading.Barrier(3, timeout=5)
+    release = threading.Event()
+
+    def fake_run(job, *, resume=False):
+        started.wait()
+        release.wait(5)
+
+    monkeypatch.setattr(manager, "_run", fake_run)
+    jobs = [Job(id=f"job-{n}", source="x", arxiv_id="x") for n in range(2)]
+    threads = [threading.Thread(target=manager._run_with_limit, args=(job,)) for job in jobs]
+    for thread in threads:
+        thread.start()
+    started.wait()  # Raises BrokenBarrierError if the second paper waited in a queue.
+    release.set()
+    for thread in threads:
+        thread.join()
+
+
 def test_jobs_survive_moving_the_data_directory(tmp_path: Path) -> None:
     old_dir = tmp_path / "internal" / "jobs"
     manager = JobManager(old_dir)
