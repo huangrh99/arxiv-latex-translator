@@ -3,6 +3,7 @@ name = "arxiv-latex-translator"
 version = "0.1.0"
 description = "Local arXiv LaTeX translation service powered by Codex CLI"
 requires-python = ">=3.11"
+license = { file = "LICENSE" }
 
 [project.scripts]
 arxiv-latex-translator = "arxiv_latex_translator.app:main"
