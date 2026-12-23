@@ -5,6 +5,7 @@
 ## 启动
 
 ```bash
+git clone https://github.com/huangrh99/arxiv-latex-translator.git
 cd arxiv-latex-translator
 python3 -m arxiv_latex_translator.app
 ```
@@ -101,6 +102,7 @@ tailscale funnel --bg --https=8443 --set-path=/arxiv-translator http://127.0.0.1
 | `CODEX_TIMEOUT_SECONDS` | `600` | 单个翻译块超时 |
 | `CODEX_CHUNK_CHARS` | `1000` | 按完整 LaTeX 行累积到目标字符数后切块 |
 | `CODEX_MAX_PARALLEL_CHUNKS` | `3` | 同一 TeX 文件同时翻译的块数 |
+| `CODEX_MAX_CONCURRENT_CALLS` | `6` | 所有论文合计同时进行的 Codex 调用数 |
 | `CODEX_REASONING_EFFORT` | `medium` | Codex CLI 的 reasoning effort |
 | `ARXIV_MAX_COMPILE_REPAIRS` | `3` | 编译失败或编译检查发现问题后自动调用 Codex 修复的最大次数 |
 | `ARXIV_ACCESS_TOKEN` | 空 | 设置后 `/api/*` 需要携带该令牌；为空时不校验 |
@@ -124,7 +126,7 @@ tailscale funnel --bg --https=8443 --set-path=/arxiv-translator http://127.0.0.1
 
 任务文件默认写入 `data/jobs/`。每个任务包含源归档、解压后的源文件、翻译后的源文件、PDF、日志和 `job.json`。`ARXIV_OUTPUT_DIR` 可以修改输出目录。
 
-资源保护可以通过 `ARXIV_MAX_DOWNLOAD_BYTES`、`ARXIV_MAX_ARCHIVE_BYTES`、`ARXIV_MAX_EXTRACTED_BYTES`、`ARXIV_MAX_EXTRACTED_FILES` 和 `ARXIV_MAX_CONCURRENT_JOBS` 调整。默认值分别为 200 MiB、200 MiB、512 MiB、10000 个文件和 1 个并发任务。
+资源保护可以通过 `ARXIV_MAX_DOWNLOAD_BYTES`、`ARXIV_MAX_ARCHIVE_BYTES`、`ARXIV_MAX_EXTRACTED_BYTES`、`ARXIV_MAX_EXTRACTED_FILES` 和 `ARXIV_MAX_CONCURRENT_JOBS` 调整。默认值分别为 200 MiB、200 MiB、512 MiB、10000 个文件和 8 个并发任务。
 
 首页的「历史翻译」列表读取已持久化任务，显示论文标题（来自 arXiv API），支持按标题、arXiv ID、输入链接或任务 ID 搜索。接口为 `GET /api/jobs?query=关键词`。每个任务记录实际运行耗时（不含排队，重试和附录翻译累加）。
 

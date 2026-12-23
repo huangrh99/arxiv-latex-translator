@@ -69,6 +69,7 @@
       .backend-row input { flex: 1; }
       .backend-row button { margin-top: 0; white-space: nowrap; }
       .hint { margin: 8px 0 0; font-size: 13px; }
+      .hint a { margin-right: 0; }
       .result-links { display: flex; flex-wrap: wrap; gap: 8px 0; }
       .retry-button { margin: 0 14px 0 0; padding: 8px 12px; background: #b42318; }
       .appendix-button { margin: 0 14px 0 0; padding: 8px 12px; background: #5b4acb; }
@@ -87,6 +88,7 @@
         <section class="card">
           <h1>ArXiv LaTeX Translator</h1>
           <p>输入 arXiv 链接或论文 ID。工具会保护公式、图片和表格内容，翻译正文与 caption，再编译中文 PDF。</p>
+          <p class="hint">源码：<a href="https://github.com/huangrh99/arxiv-latex-translator" target="_blank" rel="noopener">github.com/huangrh99/arxiv-latex-translator</a><span id="self-host-note" hidden>。本页连接的是私有后端，需要访问令牌；想自己使用，可以按仓库说明部署一份。</span></p>
           <div class="service-status"><span id="codex-status-dot" class="status-dot"></span><span>Codex CLI</span><strong id="codex-status-label">未验证</strong><small id="codex-status-detail"></small></div>
           <form id="job-form">
             <label for="source">arXiv 链接或 ID</label>
@@ -129,10 +131,11 @@
         </section>
       </div>
     </main>
-    <script src="config.js?v=20261216a"></script>
-    <script src="formatters.js?v=20261216a"></script>
+    <script src="config.js?v=20261223a"></script>
+    <script src="formatters.js?v=20261223a"></script>
     <script>
       const form = document.getElementById('job-form');
+      document.getElementById('self-host-note').hidden = !window.location.hostname.endsWith('.github.io');
       const button = document.getElementById('submit');
       const statusBox = document.getElementById('status');
       const message = document.getElementById('message');
